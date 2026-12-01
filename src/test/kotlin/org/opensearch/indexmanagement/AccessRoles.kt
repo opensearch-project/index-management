@@ -10,6 +10,7 @@ import org.opensearch.indexmanagement.controlcenter.notification.action.get.GetL
 import org.opensearch.indexmanagement.controlcenter.notification.action.index.IndexLRONConfigAction
 import org.opensearch.indexmanagement.indexstatemanagement.transport.action.addpolicy.AddPolicyAction
 import org.opensearch.indexmanagement.indexstatemanagement.transport.action.deletepolicy.DeletePolicyAction
+import org.opensearch.indexmanagement.indexstatemanagement.transport.action.executemanagedindex.ExecuteManagedIndexAction
 import org.opensearch.indexmanagement.indexstatemanagement.transport.action.explain.ExplainAction
 import org.opensearch.indexmanagement.indexstatemanagement.transport.action.getpolicy.GetPoliciesAction
 import org.opensearch.indexmanagement.indexstatemanagement.transport.action.getpolicy.GetPolicyAction
@@ -35,6 +36,7 @@ const val GET_POLICIES = GetPoliciesAction.NAME
 const val GET_POLICY = GetPolicyAction.NAME
 const val EXPLAIN_INDEX = ExplainAction.NAME
 const val MANAGED_INDEX = ManagedIndexAction.NAME
+const val EXECUTE_MANAGED_INDEX = ExecuteManagedIndexAction.NAME
 const val DELETE_POLICY = DeletePolicyAction.NAME
 
 // Rollup

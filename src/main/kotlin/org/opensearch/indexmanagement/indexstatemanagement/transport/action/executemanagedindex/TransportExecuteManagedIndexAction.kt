@@ -27,9 +27,9 @@ import org.opensearch.core.xcontent.NamedXContentRegistry
 import org.opensearch.index.IndexNotFoundException
 import org.opensearch.indexmanagement.IndexManagementPlugin.Companion.INDEX_MANAGEMENT_INDEX
 import org.opensearch.indexmanagement.indexstatemanagement.DefaultIndexMetadataService
-import org.opensearch.indexmanagement.indexstatemanagement.ExecuteNowResult
 import org.opensearch.indexmanagement.indexstatemanagement.IndexMetadataProvider
 import org.opensearch.indexmanagement.indexstatemanagement.ManagedIndexRunner
+import org.opensearch.indexmanagement.indexstatemanagement.model.ManagedIndexConfig
 import org.opensearch.indexmanagement.indexstatemanagement.opensearchapi.getManagedIndexConfig
 import org.opensearch.indexmanagement.indexstatemanagement.transport.action.ISMStatusResponse
 import org.opensearch.indexmanagement.indexstatemanagement.transport.action.managedIndex.ManagedIndexAction
@@ -63,7 +63,7 @@ constructor(
     ExecuteManagedIndexAction.NAME, transportService, actionFilters, ::ExecuteManagedIndexRequest,
 ) {
     init {
-        // The hop to the node that owns the job is an internal action of its own: it cannot be told to skip the permission check
+        // The hop to the node that holds the primary of the job document is an internal action of its own: it cannot be told to skip the permission check
         // the public action does
         transportService.registerRequestHandler(
             ExecuteManagedIndexAction.NODE_ACTION_NAME, ThreadPool.Names.SAME, ::ExecuteManagedIndexRequest,
@@ -95,15 +95,17 @@ constructor(
         if (indexMetadata == null) {
             listener.onFailure(IndexNotFoundException(indexName))
         } else {
-            routeToOwner(indexName, indexUuid(indexMetadata), listener)
+            routeToPrimary(indexName, indexUuid(indexMetadata), listener)
         }
     }
 
     /**
-     * The scheduler runs a job on the node holding the primary of the config index shard the job document lives in, so do the same.
+     * Runs the job on the node holding the primary of the config index shard the job document lives in. The job scheduler spreads the jobs
+     * over all active copies of that shard (the primary and its replicas), so this is not necessarily the node of a scheduled run. Any node
+     * can run it: the job lock keeps this run and a scheduled run on another copy from overlapping, and the primary is a deterministic choice.
      */
-    private fun routeToOwner(indexName: String, indexUuid: String, listener: ActionListener<ISMStatusResponse>) {
-        // With nodes of different ISM versions in the cluster the node that owns the job may be one that has no such action, so do not
+    private fun routeToPrimary(indexName: String, indexUuid: String, listener: ActionListener<ISMStatusResponse>) {
+        // With nodes of different ISM versions in the cluster the node the run is sent to may be one that has no such action, so do not
         // send anything to it. The run itself is paused in that case as well.
         if (ManagedIndexRunner.isExecutionPaused()) {
             listener.onResponse(toResponse(indexName, indexUuid, ExecuteNowResult.UPGRADE_IN_PROGRESS))
@@ -111,7 +113,7 @@ constructor(
         }
 
         val state = clusterService.state()
-        val ownerNodeId = try {
+        val primaryNodeId = try {
             val shardId = clusterService.operationRouting().shardId(state, INDEX_MANAGEMENT_INDEX, indexUuid, indexUuid)
             // an initializing or relocating primary has a node but cannot serve the job document yet
             state.routingTable().shardRoutingTable(shardId).primaryShard()?.takeIf { it.started() }?.currentNodeId()
@@ -120,23 +122,23 @@ constructor(
             listener.onResponse(notManaged(indexName, indexUuid))
             return
         }
-        val owner: DiscoveryNode? = ownerNodeId?.let { state.nodes()[it] }
-        if (owner == null) {
+        val primaryNode: DiscoveryNode? = primaryNodeId?.let { state.nodes()[it] }
+        if (primaryNode == null) {
             listener.onFailure(
                 OpenSearchStatusException(
                     "The config index shard holding the job for [$indexName] is not started on any node, try again shortly",
                     RestStatus.SERVICE_UNAVAILABLE,
                 ),
             )
-        } else if (owner.id == state.nodes().localNodeId) {
+        } else if (primaryNode.id == state.nodes().localNodeId) {
             execute(indexName, indexUuid, listener)
-        } else if (owner.version != clusterService.localNode().version) {
+        } else if (primaryNode.version != clusterService.localNode().version) {
             // The upgrade flag is only refreshed now and then, so look at the node itself: one of another version may not have the
             // internal action.
             listener.onResponse(toResponse(indexName, indexUuid, ExecuteNowResult.UPGRADE_IN_PROGRESS))
         } else {
             transportService.sendRequest(
-                owner, ExecuteManagedIndexAction.NODE_ACTION_NAME, ExecuteManagedIndexRequest(indexName),
+                primaryNode, ExecuteManagedIndexAction.NODE_ACTION_NAME, ExecuteManagedIndexRequest(indexName),
                 TransportRequestOptions.EMPTY, ActionListenerResponseHandler<ISMStatusResponse>(listener, ::ISMStatusResponse),
             )
         }
@@ -166,7 +168,7 @@ constructor(
                 val result = when {
                     !success -> throw OpenSearchStatusException("Failed to get the job document of [$indexName]", RestStatus.INTERNAL_SERVER_ERROR)
                     config == null -> null
-                    else -> ManagedIndexRunner.executeNow(config, lockService)
+                    else -> executeNow(config)
                 }
                 listener.onResponse(toResponse(indexName, indexUuid, result))
             } catch (e: Exception) {
@@ -174,6 +176,17 @@ constructor(
                 listener.onFailure(toFailure(e))
             }
         }
+    }
+
+    private suspend fun executeNow(config: ManagedIndexConfig): ExecuteNowResult = when {
+        ManagedIndexRunner.isExecutionPaused() -> ExecuteNowResult.UPGRADE_IN_PROGRESS
+
+        // the scheduler does not run a disabled job either
+        !config.enabled -> ExecuteNowResult.JOB_DISABLED
+
+        ManagedIndexRunner.runWithLock(config, lockService) -> ExecuteNowResult.EXECUTED
+
+        else -> ExecuteNowResult.ALREADY_RUNNING
     }
 
     // Must not throw: an exception here inside the coroutine would leave the caller without any response

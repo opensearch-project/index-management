@@ -122,20 +122,6 @@ import org.opensearch.transport.client.Client
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 
-enum class ExecuteNowResult {
-    /** The job ran. The run may still have been a no-op, for example when the cluster is red or the step is backing off. */
-    EXECUTED,
-
-    /** A scheduled or another on demand run holds the job lock. */
-    ALREADY_RUNNING,
-
-    /** Execution is paused while nodes with an older ISM version are still in the cluster. */
-    UPGRADE_IN_PROGRESS,
-
-    /** The job is disabled, which is what ISM does once the policy of a managed index has completed or failed. Nothing was run. */
-    JOB_DISABLED,
-}
-
 @Suppress("TooManyFunctions", "LargeClass")
 object ManagedIndexRunner :
     ScheduledJobRunner,
@@ -313,19 +299,13 @@ object ManagedIndexRunner :
 
     /**
      * Runs the managed index job right away instead of waiting for the job scheduler, taking the same job lock a scheduled run takes.
-     * [lockService] is the one the job scheduler plugin takes its locks with. Must be called on the node that owns the job, see
-     * [ExecuteNowResult] for the possible outcomes.
+     * [lockService] is the one the job scheduler plugin takes its locks with.
+     *
+     * @return false when another run holds the job lock and nothing was executed
      */
-    suspend fun executeNow(job: ManagedIndexConfig, lockService: LockService): ExecuteNowResult = when {
-        isExecutionPaused() -> ExecuteNowResult.UPGRADE_IN_PROGRESS
-
-        // the scheduler does not run a disabled job either
-        !job.enabled -> ExecuteNowResult.JOB_DISABLED
-
-        else -> {
-            val context = JobExecutionContext(Instant.now(), JobDocVersion(job.primaryTerm, job.seqNo, 0L), lockService, INDEX_MANAGEMENT_INDEX, job.id)
-            if (runWithLock(job, context)) ExecuteNowResult.EXECUTED else ExecuteNowResult.ALREADY_RUNNING
-        }
+    suspend fun runWithLock(job: ManagedIndexConfig, lockService: LockService): Boolean {
+        val context = JobExecutionContext(Instant.now(), JobDocVersion(job.primaryTerm, job.seqNo, 0L), lockService, INDEX_MANAGEMENT_INDEX, job.id)
+        return runWithLock(job, context)
     }
 
     /** @return false when another run holds the job lock and nothing was executed */
