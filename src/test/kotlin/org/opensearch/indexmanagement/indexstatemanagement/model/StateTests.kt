@@ -13,12 +13,16 @@ import org.opensearch.common.settings.ClusterSettings
 import org.opensearch.common.settings.Settings
 import org.opensearch.common.unit.TimeValue
 import org.opensearch.common.xcontent.XContentFactory
+import org.opensearch.core.common.io.stream.StreamInput
 import org.opensearch.core.xcontent.NamedXContentRegistry
 import org.opensearch.core.xcontent.ToXContent
+import org.opensearch.core.xcontent.XContentParser
+import org.opensearch.indexmanagement.indexstatemanagement.ISMActionsParser
 import org.opensearch.indexmanagement.indexstatemanagement.IndexMetadataProvider
 import org.opensearch.indexmanagement.indexstatemanagement.action.AliasAction
 import org.opensearch.indexmanagement.indexstatemanagement.action.TransformAction
 import org.opensearch.indexmanagement.indexstatemanagement.action.TransitionsAction
+import org.opensearch.indexmanagement.indexstatemanagement.extension.SampleCustomActionParser
 import org.opensearch.indexmanagement.indexstatemanagement.randomDeleteActionConfig
 import org.opensearch.indexmanagement.indexstatemanagement.randomReplicaCountActionConfig
 import org.opensearch.indexmanagement.indexstatemanagement.randomState
@@ -28,6 +32,7 @@ import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndex
 import org.opensearch.indexmanagement.indexstatemanagement.toJsonString
 import org.opensearch.indexmanagement.opensearchapi.string
 import org.opensearch.indexmanagement.spi.indexstatemanagement.Action
+import org.opensearch.indexmanagement.spi.indexstatemanagement.ActionParser
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.ActionRetry
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.ActionTimeout
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.ManagedIndexMetaData
@@ -100,6 +105,20 @@ class StateTests : OpenSearchTestCase() {
         assertEquals(transformAction.toJson(), action!!.toJson())
     }
 
+    fun `test the action of the state is used when a copy cannot be made`() {
+        ISMActionsParser.instance.addParser(UnparsableActionParser(), "testExtension")
+        try {
+            val customAction = SampleCustomActionParser.SampleCustomAction(5, 0)
+            val state = randomState(actions = listOf(customAction))
+
+            val action = state.getActionToExecute(managedIndexMetaData(), indexMetadataProvider(), xContentRegistry)
+
+            assertSame("The run must go on with the action of the policy", customAction, action)
+        } finally {
+            ISMActionsParser.instance.parsers.removeIf { it.getActionType() == SampleCustomActionParser.SampleCustomAction.name }
+        }
+    }
+
     fun `test the transitions action is not copied`() {
         val state = randomState(actions = emptyList(), transitions = listOf(randomTransition()))
 
@@ -119,4 +138,13 @@ class StateTests : OpenSearchTestCase() {
         whenever(clusterService.clusterSettings).thenReturn(ClusterSettings(Settings.EMPTY, setOf(ManagedIndexSettings.RESTRICTED_INDEX_PATTERN)))
         return IndexMetadataProvider(Settings.EMPTY, mock<Client>(), clusterService, mutableMapOf())
     }
+}
+
+// A parser that rejects what its action writes, like an extension whose parser does not match its action
+private class UnparsableActionParser : ActionParser() {
+    override fun fromStreamInput(sin: StreamInput): Action = throw UnsupportedOperationException()
+
+    override fun fromXContent(xcp: XContentParser, index: Int): Action = throw IllegalArgumentException("The action cannot be parsed")
+
+    override fun getActionType(): String = SampleCustomActionParser.SampleCustomAction.name
 }
