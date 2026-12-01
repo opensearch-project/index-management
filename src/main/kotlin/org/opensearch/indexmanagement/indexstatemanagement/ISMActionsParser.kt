@@ -5,7 +5,13 @@
 
 package org.opensearch.indexmanagement.indexstatemanagement
 
+import org.opensearch.common.xcontent.LoggingDeprecationHandler
+import org.opensearch.common.xcontent.XContentFactory
+import org.opensearch.common.xcontent.XContentType
+import org.opensearch.core.common.bytes.BytesReference
 import org.opensearch.core.common.io.stream.StreamInput
+import org.opensearch.core.xcontent.NamedXContentRegistry
+import org.opensearch.core.xcontent.ToXContent
 import org.opensearch.core.xcontent.XContentParser
 import org.opensearch.core.xcontent.XContentParserUtils
 import org.opensearch.indexmanagement.indexstatemanagement.action.AliasActionParser
@@ -89,6 +95,24 @@ class ISMActionsParser private constructor() {
         action.configRetry = configRetry
 
         return action
+    }
+
+    /**
+     * Creates a copy of the action by writing it the way it is stored in a policy and parsing it again. The timeout, the retry and the
+     * custom flag of the action are kept, the action has no state of the steps that ran before.
+     */
+    fun copy(action: Action): Action {
+        val json =
+            XContentFactory.jsonBuilder().use { builder ->
+                action.toXContent(builder, ToXContent.EMPTY_PARAMS)
+                BytesReference.bytes(builder)
+            }
+        XContentType.JSON.xContent()
+            .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, json.streamInput())
+            .use { xcp ->
+                xcp.nextToken()
+                return parse(xcp, action.actionIndex)
+            }
     }
 
     fun parse(xcp: XContentParser, totalActions: Int): Action {

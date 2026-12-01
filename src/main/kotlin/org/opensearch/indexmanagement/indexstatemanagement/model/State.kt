@@ -100,7 +100,9 @@ data class State(
             }
         }
 
-        return actionConfig
+        // The action belongs to the policy, which is written back to the config index, so hand out a copy: what the steps of the action
+        // do to it must not end up in the policy. The transitions action is created above and has no stored form.
+        return actionConfig?.let { if (it is TransitionsAction) it else ISMActionsParser.instance.copy(it) }
     }
 
     companion object {

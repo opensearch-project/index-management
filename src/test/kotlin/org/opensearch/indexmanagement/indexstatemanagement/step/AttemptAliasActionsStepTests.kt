@@ -14,16 +14,19 @@ import org.mockito.Mockito.doAnswer
 import org.opensearch.action.admin.indices.alias.IndicesAliasesRequest
 import org.opensearch.action.support.clustermanager.AcknowledgedResponse
 import org.opensearch.cluster.service.ClusterService
+import org.opensearch.common.settings.ClusterSettings
 import org.opensearch.common.settings.Settings
 import org.opensearch.common.xcontent.LoggingDeprecationHandler
 import org.opensearch.common.xcontent.XContentType
 import org.opensearch.core.action.ActionListener
 import org.opensearch.core.xcontent.XContentParser
+import org.opensearch.indexmanagement.indexstatemanagement.IndexMetadataProvider
 import org.opensearch.indexmanagement.indexstatemanagement.action.AliasAction
 import org.opensearch.indexmanagement.indexstatemanagement.model.ManagedIndexConfig
 import org.opensearch.indexmanagement.indexstatemanagement.randomManagedIndexConfig
 import org.opensearch.indexmanagement.indexstatemanagement.randomPolicy
 import org.opensearch.indexmanagement.indexstatemanagement.randomState
+import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndexSettings
 import org.opensearch.indexmanagement.indexstatemanagement.step.alias.AttemptAliasActionsStep
 import org.opensearch.indexmanagement.indexstatemanagement.toJsonString
 import org.opensearch.indexmanagement.opensearchapi.parseWithType
@@ -83,30 +86,20 @@ class AttemptAliasActionsStepTests : OpenSearchTestCase() {
         sent.forEach { assertArrayEquals(arrayOf(indexName), it.indices()) }
     }
 
-    fun `test alias step does not change the actions of the policy`() {
-        val requests = mutableListOf<IndicesAliasesRequest>()
-        val aliasAction = AliasAction(listOf(IndicesAliasesRequest.AliasActions.add().aliases("my-alias")), 0)
-
-        execute(aliasAction, requests)
-
-        // The same step can run again, for example on the next job run, and must still send the managed index
-        execute(aliasAction, requests)
-
-        assertTrue("The actions of the policy must not get an index", aliasAction.actions.all { it.indices().isNullOrEmpty() })
-        assertEquals(2, requests.size)
-        requests.forEach { assertArrayEquals(arrayOf(indexName), it.aliasActions.single().indices()) }
-    }
-
-    // Regression test: the managed index config, including its policy, is written back to the config index after
-    // a step ran (for example when the job interval changes) and has to be parsable afterwards.
+    // Regression test: the managed index config, including its policy, is written back to the config index after a step ran (for example
+    // when the job interval changes) and has to be parsable afterwards. The runner executes the action it gets from the state.
     fun `test managed index config can be parsed after the alias step ran`() {
         val aliasAction = AliasAction(listOf(IndicesAliasesRequest.AliasActions.add().aliases("my-alias")), 0)
         val policy = randomPolicy(states = listOf(randomState(actions = listOf(aliasAction))))
         val managedIndexConfig = randomManagedIndexConfig(index = indexName, policy = policy)
-        val policyAliasAction = managedIndexConfig.policy.states[0].actions[0] as AliasAction
+        val executedAction = managedIndexConfig.policy.states[0].getActionToExecute(metadata(), indexMetadataProvider()) as AliasAction
+        val requests = mutableListOf<IndicesAliasesRequest>()
 
-        execute(policyAliasAction, mutableListOf())
+        execute(executedAction, requests)
 
+        // the step sent the managed index ...
+        assertArrayEquals(arrayOf(indexName), requests.single().aliasActions.single().indices())
+        // ... and the policy of the config still has none, so the config can be parsed again
         val parsed = parserWithType(managedIndexConfig.toJsonString()).parseWithType(parse = ManagedIndexConfig.Companion::parse)
         val parsedAliasAction = parsed.policy.states[0].actions[0] as AliasAction
         assertTrue(parsedAliasAction.actions.all { it.indices().isNullOrEmpty() })
@@ -124,6 +117,13 @@ class AttemptAliasActionsStepTests : OpenSearchTestCase() {
         val status = step.getUpdatedManagedIndexMetadata(metadata()).stepMetaData?.stepStatus
         assertEquals("Step status is not COMPLETED: ${step.getUpdatedManagedIndexMetadata(metadata()).info}", Step.StepStatus.COMPLETED, status)
         return step
+    }
+
+    // only the transitions action uses it, the test needs a real one because the class is final
+    private fun indexMetadataProvider(): IndexMetadataProvider {
+        val clusterService: ClusterService = mock()
+        whenever(clusterService.clusterSettings).thenReturn(ClusterSettings(Settings.EMPTY, setOf(ManagedIndexSettings.RESTRICTED_INDEX_PATTERN)))
+        return IndexMetadataProvider(Settings.EMPTY, mock<Client>(), clusterService, mutableMapOf())
     }
 
     private fun metadata() = ManagedIndexMetaData(

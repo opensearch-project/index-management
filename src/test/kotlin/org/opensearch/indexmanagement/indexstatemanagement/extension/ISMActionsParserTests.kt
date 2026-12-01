@@ -6,13 +6,31 @@
 package org.opensearch.indexmanagement.indexstatemanagement.extension
 
 import org.junit.After
+import org.opensearch.action.admin.indices.alias.IndicesAliasesRequest
+import org.opensearch.common.unit.TimeValue
 import org.opensearch.common.xcontent.LoggingDeprecationHandler
 import org.opensearch.common.xcontent.XContentFactory
 import org.opensearch.common.xcontent.XContentType
 import org.opensearch.core.xcontent.ToXContent
 import org.opensearch.indexmanagement.indexstatemanagement.ISMActionsParser
+import org.opensearch.indexmanagement.indexstatemanagement.action.AliasAction
+import org.opensearch.indexmanagement.indexstatemanagement.randomAllocationActionConfig
+import org.opensearch.indexmanagement.indexstatemanagement.randomCloseActionConfig
+import org.opensearch.indexmanagement.indexstatemanagement.randomDeleteActionConfig
+import org.opensearch.indexmanagement.indexstatemanagement.randomForceMergeActionConfig
+import org.opensearch.indexmanagement.indexstatemanagement.randomIndexPriorityActionConfig
+import org.opensearch.indexmanagement.indexstatemanagement.randomNotificationActionConfig
+import org.opensearch.indexmanagement.indexstatemanagement.randomOpenActionConfig
+import org.opensearch.indexmanagement.indexstatemanagement.randomReadOnlyActionConfig
+import org.opensearch.indexmanagement.indexstatemanagement.randomReadWriteActionConfig
+import org.opensearch.indexmanagement.indexstatemanagement.randomReplicaCountActionConfig
+import org.opensearch.indexmanagement.indexstatemanagement.randomRolloverActionConfig
+import org.opensearch.indexmanagement.indexstatemanagement.randomSnapshotActionConfig
 import org.opensearch.indexmanagement.opensearchapi.convertToMap
 import org.opensearch.indexmanagement.opensearchapi.string
+import org.opensearch.indexmanagement.spi.indexstatemanagement.Action
+import org.opensearch.indexmanagement.spi.indexstatemanagement.model.ActionRetry
+import org.opensearch.indexmanagement.spi.indexstatemanagement.model.ActionTimeout
 import org.opensearch.test.OpenSearchTestCase
 import kotlin.test.assertFailsWith
 
@@ -86,4 +104,60 @@ class ISMActionsParserTests : OpenSearchTestCase() {
         assertEquals("Round tripping custom action doesn't work", customAction.convertToMap(), parsedCustomAction.convertToMap())
         assertTrue("Custom action did not have custom keyword after parsing", parsedCustomAction.convertToMap().containsKey("custom"))
     }
+
+    fun `test copy keeps the stored form of every action`() {
+        val actions =
+            listOf(
+                randomAllocationActionConfig(require = mapOf("box_type" to "hot")),
+                randomCloseActionConfig(),
+                randomDeleteActionConfig(),
+                randomForceMergeActionConfig(),
+                randomIndexPriorityActionConfig(),
+                randomNotificationActionConfig(),
+                randomOpenActionConfig(),
+                randomReadOnlyActionConfig(),
+                randomReadWriteActionConfig(),
+                randomReplicaCountActionConfig(),
+                randomRolloverActionConfig(),
+                randomSnapshotActionConfig(),
+                AliasAction(listOf(IndicesAliasesRequest.AliasActions.add().aliases("my-alias").routing("r1").writeIndex(true)), 0),
+            )
+
+        actions.forEach { action ->
+            val copy = ISMActionsParser.instance.copy(action)
+
+            assertNotSame("The copy of ${action.type} is the same object", action, copy)
+            assertEquals(action.type, copy.type)
+            assertEquals(action.actionIndex, copy.actionIndex)
+            assertEquals(action.customAction, copy.customAction)
+            assertEquals("The copy of ${action.type} differs", action.toJson(), copy.toJson())
+        }
+    }
+
+    fun `test copy keeps the timeout and the retry of the action`() {
+        val action = randomDeleteActionConfig()
+        action.configTimeout = ActionTimeout(TimeValue.timeValueMinutes(5))
+        action.configRetry = ActionRetry(7)
+
+        val copy = ISMActionsParser.instance.copy(action)
+
+        assertEquals(action.configTimeout, copy.configTimeout)
+        assertEquals(action.configRetry, copy.configRetry)
+    }
+
+    fun `test copy of a custom action keeps the custom wrapper`() {
+        ISMActionsParser.instance.addParser(SampleCustomActionParser(), extensionName)
+        val action = SampleCustomActionParser.SampleCustomAction(5, 2)
+        action.customAction = true
+
+        val copy = ISMActionsParser.instance.copy(action)
+
+        assertTrue(copy is SampleCustomActionParser.SampleCustomAction)
+        assertEquals(5, (copy as SampleCustomActionParser.SampleCustomAction).someInt)
+        assertEquals(2, copy.actionIndex)
+        assertTrue("The copy of a custom action must stay a custom action", copy.customAction)
+        assertEquals(action.toJson(), copy.toJson())
+    }
+
+    private fun Action.toJson(): String = XContentFactory.jsonBuilder().let { toXContent(it, ToXContent.EMPTY_PARAMS).string() }
 }
