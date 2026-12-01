@@ -363,7 +363,7 @@ object ManagedIndexRunner :
 
         val policy = managedIndexConfig.policy
         val state = policy.getStateToExecute(managedIndexMetaData)
-        val action: Action? = state?.getActionToExecute(managedIndexMetaData, indexMetadataProvider)
+        val action: Action? = state?.getActionToExecute(managedIndexMetaData, indexMetadataProvider, xContentRegistry)
         val stepContext =
             StepContext(
                 managedIndexMetaData, clusterService, client, threadPool.threadContext, policy.user, scriptService, settings, jobContext.lockService,

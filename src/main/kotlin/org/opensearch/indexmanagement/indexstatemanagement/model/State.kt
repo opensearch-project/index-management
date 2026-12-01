@@ -5,9 +5,11 @@
 
 package org.opensearch.indexmanagement.indexstatemanagement.model
 
+import org.apache.logging.log4j.LogManager
 import org.opensearch.core.common.io.stream.StreamInput
 import org.opensearch.core.common.io.stream.StreamOutput
 import org.opensearch.core.common.io.stream.Writeable
+import org.opensearch.core.xcontent.NamedXContentRegistry
 import org.opensearch.core.xcontent.ToXContent
 import org.opensearch.core.xcontent.ToXContentObject
 import org.opensearch.core.xcontent.XContentBuilder
@@ -71,6 +73,7 @@ data class State(
     fun getActionToExecute(
         managedIndexMetaData: ManagedIndexMetaData,
         indexMetadataProvider: IndexMetadataProvider,
+        xContentRegistry: NamedXContentRegistry,
     ): Action? {
         var actionConfig: Action?
         val actionMetaData = managedIndexMetaData.actionMetaData
@@ -100,10 +103,26 @@ data class State(
             }
         }
 
-        return actionConfig
+        // The action belongs to the policy, which is written back to the config index, so hand out a copy: what the steps of the action
+        // do to it must not end up in the policy. The transitions action is created above and has no stored form.
+        return actionConfig?.let { if (it is TransitionsAction) it else copyOrSame(it, xContentRegistry) }
+    }
+
+    /**
+     * A copy that cannot be made must not stop the run of the managed index, which would then fail the same way on every run without
+     * any message for the user: the run goes on with the action of the policy, as it did before the copy was made.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private fun copyOrSame(action: Action, xContentRegistry: NamedXContentRegistry): Action = try {
+        ISMActionsParser.instance.copy(action, xContentRegistry)
+    } catch (e: Exception) {
+        logger.warn("Failed to copy the action [${action.type}] of state [$name], using the action of the policy", e)
+        action
     }
 
     companion object {
+        private val logger = LogManager.getLogger(State::class.java)
+
         const val NAME_FIELD = "name"
         const val ACTIONS_FIELD = "actions"
         const val TRANSITIONS_FIELD = "transitions"
