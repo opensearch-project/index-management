@@ -8,6 +8,7 @@ package org.opensearch.indexmanagement.indexstatemanagement.model
 import org.opensearch.core.common.io.stream.StreamInput
 import org.opensearch.core.common.io.stream.StreamOutput
 import org.opensearch.core.common.io.stream.Writeable
+import org.opensearch.core.xcontent.NamedXContentRegistry
 import org.opensearch.core.xcontent.ToXContent
 import org.opensearch.core.xcontent.ToXContentObject
 import org.opensearch.core.xcontent.XContentBuilder
@@ -71,6 +72,7 @@ data class State(
     fun getActionToExecute(
         managedIndexMetaData: ManagedIndexMetaData,
         indexMetadataProvider: IndexMetadataProvider,
+        xContentRegistry: NamedXContentRegistry,
     ): Action? {
         var actionConfig: Action?
         val actionMetaData = managedIndexMetaData.actionMetaData
@@ -102,7 +104,7 @@ data class State(
 
         // The action belongs to the policy, which is written back to the config index, so hand out a copy: what the steps of the action
         // do to it must not end up in the policy. The transitions action is created above and has no stored form.
-        return actionConfig?.let { if (it is TransitionsAction) it else ISMActionsParser.instance.copy(it) }
+        return actionConfig?.let { if (it is TransitionsAction) it else ISMActionsParser.instance.copy(it, xContentRegistry) }
     }
 
     companion object {

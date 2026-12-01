@@ -100,15 +100,18 @@ class ISMActionsParser private constructor() {
     /**
      * Creates a copy of the action by writing it the way it is stored in a policy and parsing it again. The timeout, the retry and the
      * custom flag of the action are kept, the action has no state of the steps that ran before.
+     *
+     * [xContentRegistry] is the registry of the cluster: actions that contain queries or aggregations (the transform action) look their
+     * parsers up in it, as they do when a policy is read from the config index.
      */
-    fun copy(action: Action): Action {
+    fun copy(action: Action, xContentRegistry: NamedXContentRegistry): Action {
         val json =
             XContentFactory.jsonBuilder().use { builder ->
                 action.toXContent(builder, ToXContent.EMPTY_PARAMS)
                 BytesReference.bytes(builder)
             }
         XContentType.JSON.xContent()
-            .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, json.streamInput())
+            .createParser(xContentRegistry, LoggingDeprecationHandler.INSTANCE, json.streamInput())
             .use { xcp ->
                 xcp.nextToken()
                 return parse(xcp, action.actionIndex)

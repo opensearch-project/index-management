@@ -375,7 +375,7 @@ constructor(
                     val policy = policiesforValidation[indexName]
                     if (policy != null && managedIndexMetadata != null) {
                         val state = policy.getStateToExecute(managedIndexMetadata)
-                        val action = state?.getActionToExecute(managedIndexMetadata, indexMetadataProvider)
+                        val action = state?.getActionToExecute(managedIndexMetadata, indexMetadataProvider, xContentRegistry)
                         var actionName = action?.type
                         if (actionName == null) {
                             actionName = "nothing"

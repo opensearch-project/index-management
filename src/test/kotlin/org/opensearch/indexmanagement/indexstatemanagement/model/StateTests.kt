@@ -12,23 +12,34 @@ import org.opensearch.cluster.service.ClusterService
 import org.opensearch.common.settings.ClusterSettings
 import org.opensearch.common.settings.Settings
 import org.opensearch.common.unit.TimeValue
+import org.opensearch.common.xcontent.XContentFactory
+import org.opensearch.core.xcontent.NamedXContentRegistry
+import org.opensearch.core.xcontent.ToXContent
 import org.opensearch.indexmanagement.indexstatemanagement.IndexMetadataProvider
 import org.opensearch.indexmanagement.indexstatemanagement.action.AliasAction
+import org.opensearch.indexmanagement.indexstatemanagement.action.TransformAction
 import org.opensearch.indexmanagement.indexstatemanagement.action.TransitionsAction
 import org.opensearch.indexmanagement.indexstatemanagement.randomDeleteActionConfig
 import org.opensearch.indexmanagement.indexstatemanagement.randomReplicaCountActionConfig
 import org.opensearch.indexmanagement.indexstatemanagement.randomState
+import org.opensearch.indexmanagement.indexstatemanagement.randomTransformActionConfig
 import org.opensearch.indexmanagement.indexstatemanagement.randomTransition
 import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndexSettings
 import org.opensearch.indexmanagement.indexstatemanagement.toJsonString
+import org.opensearch.indexmanagement.opensearchapi.string
+import org.opensearch.indexmanagement.spi.indexstatemanagement.Action
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.ActionRetry
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.ActionTimeout
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.ManagedIndexMetaData
+import org.opensearch.search.SearchModule
 import org.opensearch.test.OpenSearchTestCase
 import org.opensearch.transport.client.Client
 import kotlin.test.assertFailsWith
 
 class StateTests : OpenSearchTestCase() {
+    // like the one of a node: the actions that contain queries or aggregations look their parsers up in it
+    private val xContentRegistry = NamedXContentRegistry(SearchModule(Settings.EMPTY, emptyList()).namedXContents)
+
     fun `test invalid state name`() {
         assertFailsWith(IllegalArgumentException::class, "Expected IllegalArgumentException for blank state name") {
             State(" ", emptyList(), emptyList())
@@ -55,7 +66,7 @@ class StateTests : OpenSearchTestCase() {
         val aliasAction = AliasAction(listOf(IndicesAliasesRequest.AliasActions.add().aliases("my-alias")), 0)
         val state = randomState(actions = listOf(aliasAction))
 
-        val action = state.getActionToExecute(managedIndexMetaData(), indexMetadataProvider())
+        val action = state.getActionToExecute(managedIndexMetaData(), indexMetadataProvider(), xContentRegistry)
 
         assertTrue("Expected an alias action but got $action", action is AliasAction)
         assertNotSame("The state must hand out a copy, not its own action", aliasAction, action)
@@ -71,19 +82,34 @@ class StateTests : OpenSearchTestCase() {
         aliasAction.configRetry = ActionRetry(7)
         val state = randomState(actions = listOf(aliasAction))
 
-        val action = state.getActionToExecute(managedIndexMetaData(), indexMetadataProvider())!!
+        val action = state.getActionToExecute(managedIndexMetaData(), indexMetadataProvider(), xContentRegistry)!!
 
         assertEquals(aliasAction.configTimeout, action.configTimeout)
         assertEquals(aliasAction.configRetry, action.configRetry)
     }
 
+    // The transform action contains a query and aggregations: they are parsed with the registry of the cluster, so the copy needs it
+    fun `test the action to execute is a copy of a transform action`() {
+        val transformAction = randomTransformActionConfig()
+        val state = randomState(actions = listOf(transformAction))
+
+        val action = state.getActionToExecute(managedIndexMetaData(), indexMetadataProvider(), xContentRegistry)
+
+        assertTrue("Expected a transform action but got $action", action is TransformAction)
+        assertNotSame("The state must hand out a copy, not its own action", transformAction, action)
+        assertEquals(transformAction.toJson(), action!!.toJson())
+    }
+
     fun `test the transitions action is not copied`() {
         val state = randomState(actions = emptyList(), transitions = listOf(randomTransition()))
 
-        val action = state.getActionToExecute(managedIndexMetaData(), indexMetadataProvider())
+        val action = state.getActionToExecute(managedIndexMetaData(), indexMetadataProvider(), xContentRegistry)
 
         assertTrue("Expected the transitions action but got $action", action is TransitionsAction)
     }
+
+    private fun Action.toJson(): String =
+        XContentFactory.jsonBuilder().let { toXContent(it, ToXContent.EMPTY_PARAMS).string() }
 
     private fun managedIndexMetaData() = ManagedIndexMetaData("my-index", "indexUuid", "policy_id", null, null, null, null, null, null, null, null, null, null, null)
 

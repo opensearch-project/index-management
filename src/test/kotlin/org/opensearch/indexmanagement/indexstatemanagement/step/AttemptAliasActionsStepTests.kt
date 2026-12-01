@@ -19,6 +19,7 @@ import org.opensearch.common.settings.Settings
 import org.opensearch.common.xcontent.LoggingDeprecationHandler
 import org.opensearch.common.xcontent.XContentType
 import org.opensearch.core.action.ActionListener
+import org.opensearch.core.xcontent.NamedXContentRegistry
 import org.opensearch.core.xcontent.XContentParser
 import org.opensearch.indexmanagement.indexstatemanagement.IndexMetadataProvider
 import org.opensearch.indexmanagement.indexstatemanagement.action.AliasAction
@@ -36,6 +37,7 @@ import org.opensearch.indexmanagement.spi.indexstatemanagement.model.ManagedInde
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.StepContext
 import org.opensearch.jobscheduler.spi.utils.LockService
 import org.opensearch.script.ScriptService
+import org.opensearch.search.SearchModule
 import org.opensearch.test.OpenSearchTestCase
 import org.opensearch.transport.client.AdminClient
 import org.opensearch.transport.client.Client
@@ -92,7 +94,7 @@ class AttemptAliasActionsStepTests : OpenSearchTestCase() {
         val aliasAction = AliasAction(listOf(IndicesAliasesRequest.AliasActions.add().aliases("my-alias")), 0)
         val policy = randomPolicy(states = listOf(randomState(actions = listOf(aliasAction))))
         val managedIndexConfig = randomManagedIndexConfig(index = indexName, policy = policy)
-        val executedAction = managedIndexConfig.policy.states[0].getActionToExecute(metadata(), indexMetadataProvider()) as AliasAction
+        val executedAction = managedIndexConfig.policy.states[0].getActionToExecute(metadata(), indexMetadataProvider(), NamedXContentRegistry(SearchModule(Settings.EMPTY, emptyList()).namedXContents)) as AliasAction
         val requests = mutableListOf<IndicesAliasesRequest>()
 
         execute(executedAction, requests)
