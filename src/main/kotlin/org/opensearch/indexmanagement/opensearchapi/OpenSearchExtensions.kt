@@ -58,6 +58,7 @@ import org.opensearch.transport.client.OpenSearchClient
 import java.io.IOException
 import java.time.Instant
 import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
@@ -280,46 +281,111 @@ fun <T> XContentParser.parseWithType(
     return parsed
 }
 
+/**
+ * Runs a coroutine with the roles of a job's user injected into the thread context, and puts each thread's own context
+ * back when the coroutine leaves it.
+ *
+ * Use it through [withClosableContext], which also restores the caller's context when the block returns. Changes the
+ * block makes to the thread context are lost at each suspension.
+ */
 class IndexManagementSecurityContext(
     private val id: String,
     settings: Settings,
     private val threadContext: ThreadContext,
     private val user: User?,
-) : ThreadContextElement<Unit> {
+) : ThreadContextElement<ThreadContext.StoredContext> {
     companion object Key : CoroutineContext.Key<IndexManagementSecurityContext>
 
     private val logger: Logger = LogManager.getLogger(javaClass)
     override val key: CoroutineContext.Key<*>
         get() = Key
-    val injector = InjectSecurity(id, settings, threadContext)
 
-    /**
-     * Before the thread executes the coroutine we want the thread context to contain user roles so they are used when executing the code inside
-     * the coroutine
-     */
-    override fun updateThreadContext(context: CoroutineContext) {
-        logger.debug("Setting security context in thread ${Thread.currentThread().name} for job $id")
+    // Used only to inject; the context InjectSecurity captures when it is created is never restored.
+    private val injector = InjectSecurity(id, settings, threadContext)
+
+    /** The context this element replaced on a thread, and how many more times it is applied there, for a child coroutine. */
+    private class Applied(var own: ThreadContext.StoredContext, var depth: Int = 0)
+
+    // Empty once the thread has its own context back
+    private val applied = ThreadLocal<Applied?>()
+
+    private fun applyToThread() {
         injector.injectRoles(if (user == null) DEFAULT_INJECT_ROLES else user.roles)
         injector.injectProperty(INTERNAL_REQUEST, true)
     }
 
     /**
-     * Clean up the thread context before the coroutine executed by thread is suspended
+     * Before the thread executes the coroutine, saves the thread's own context and injects the user roles, so they are
+     * used when executing the code inside the coroutine.
      */
-    override fun restoreThreadContext(context: CoroutineContext, oldState: Unit) {
+    override fun updateThreadContext(context: CoroutineContext): ThreadContext.StoredContext {
+        val current = applied.get()
+        if (current != null) {
+            // A child coroutine on the same thread inherits this element; the thread already holds its context
+            current.depth++
+            return current.own
+        }
+        logger.debug("Setting security context in thread ${Thread.currentThread().name} for job $id")
+        val saved = threadContext.newStoredContext(true)
+        applied.set(Applied(saved))
+        applyToThread()
+        return saved
+    }
+
+    /**
+     * Puts the thread's own context back before the coroutine executed by the thread is suspended.
+     */
+    override fun restoreThreadContext(context: CoroutineContext, oldState: ThreadContext.StoredContext) {
+        // Empty when the block already returned on this thread and put the context back itself
+        val current = applied.get() ?: return
+        if (current.depth > 0) {
+            current.depth--
+            return
+        }
         logger.debug("Cleaning up security context in thread ${Thread.currentThread().name} for job $id")
-        injector.close()
+        applied.remove()
+        current.own.restore()
+    }
+
+    /**
+     * Puts the current thread back to what the caller of the block expects, if this element is still applied here.
+     *
+     * @param outer the element that the caller runs under, if any
+     */
+    internal fun exitOnCurrentThread(outer: IndexManagementSecurityContext?) {
+        val current = applied.get() ?: return
+        applied.remove()
+        if (outer == null) {
+            current.own.restore()
+        } else {
+            // The caller runs under the outer element, which now owns this thread's own context and puts it back
+            outer.takeOver(current.own)
+        }
+    }
+
+    private fun takeOver(own: ThreadContext.StoredContext) {
+        val current = applied.get()
+        if (current == null) applied.set(Applied(own)) else current.own = own
+        // Start from the thread's own context: applying on top of the inner element's context would keep its roles,
+        // because the injection skips values that are already set
+        own.restore()
+        applyToThread()
     }
 }
 
+/**
+ * Runs [block] under [context], and puts the current thread back to the caller's context when the block returns, also
+ * when the block resumed on another thread, throws or is cancelled.
+ */
 suspend fun <T> withClosableContext(
     context: IndexManagementSecurityContext,
     block: suspend CoroutineScope.() -> T,
 ): T {
+    val outer = coroutineContext[IndexManagementSecurityContext.Key]
     try {
         return withContext(context) { block() }
     } finally {
-        context.injector.close()
+        context.exitOnCurrentThread(outer)
     }
 }
 
