@@ -15,6 +15,6 @@ enum class ExecuteNowResult {
     /** Execution is paused while nodes with an older ISM version are still in the cluster. */
     UPGRADE_IN_PROGRESS,
 
-    /** The job is disabled, which is what ISM does once the policy of a managed index has completed or failed. Nothing was run. */
+    /** The job is disabled, for example because the policy has completed or failed, ISM is disabled or the policy did not validate. Nothing was run. */
     JOB_DISABLED,
 }
