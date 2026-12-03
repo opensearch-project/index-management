@@ -90,16 +90,18 @@ constructor(
         }
         val indexUuid = indexUuid(indexMetadata)
 
-        if (ManagedIndexRunner.isExecutionPaused()) {
-            listener.onResponse(toResponse(indexName, indexUuid, ExecuteNowResult.UPGRADE_IN_PROGRESS))
-            return
-        }
-        // no config index means no index is managed
-        if (!state.metadata().hasIndex(INDEX_MANAGEMENT_INDEX)) {
-            listener.onResponse(notManaged(indexName, indexUuid))
-            return
-        }
+        when {
+            ManagedIndexRunner.isExecutionPaused() ->
+                listener.onResponse(toResponse(indexName, indexUuid, ExecuteNowResult.UPGRADE_IN_PROGRESS))
 
+            // no config index means no index is managed
+            !state.metadata().hasIndex(INDEX_MANAGEMENT_INDEX) -> listener.onResponse(notManaged(indexName, indexUuid))
+
+            else -> runJob(indexName, indexUuid, listener)
+        }
+    }
+
+    private fun runJob(indexName: String, indexUuid: String, listener: ActionListener<ISMStatusResponse>) {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 // The coroutine runs on a worker thread without the caller's identity, like a scheduled run, so the job document and the
