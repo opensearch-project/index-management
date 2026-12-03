@@ -8,6 +8,7 @@ package org.opensearch.indexmanagement.opensearchapi
 import com.carrotsearch.randomizedtesting.annotations.ThreadLeakScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
@@ -186,6 +187,44 @@ class IndexManagementSecurityContextTests : OpenSearchTestCase() {
             }
 
         assertEquals(listOf("plugin|role_outer", "plugin|role_outer", "plugin|role_outer", null, null), seen)
+    }
+
+    fun `test a nested block that resumes on another thread gives the outer block its own roles there`() {
+        val outer = context("outer", "role_outer")
+
+        val seen =
+            runBlocking(Dispatchers.Unconfined) {
+                val inOuter =
+                    withClosableContext(outer) {
+                        withClosableContext(context("inner", "role_inner")) {
+                            // Unconfined resumes the rest of the block on the worker that completes the delay.
+                            withContext(worker.asCoroutineDispatcher()) { delay(10) }
+                            assertEquals("plugin|role_inner", injectedRoles())
+                        }
+                        listOf(Thread.currentThread().name.contains("pool"), injectedRoles())
+                    }
+                inOuter + listOf(injectedRoles())
+            }
+
+        assertEquals("the outer block runs on the worker with its own roles", listOf(true, "plugin|role_outer", null), seen)
+    }
+
+    fun `test the same element applied twice on one thread leaves the caller without injected roles`() {
+        val element = context("job", "role_a")
+
+        val seen =
+            runBlocking(worker.asCoroutineDispatcher()) {
+                val inBlock =
+                    withClosableContext(element) {
+                        // A child context that still holds the element applies it a second time on this thread.
+                        withContext(CoroutineName("child")) { injectedRoles() }
+                    }
+                listOf(inBlock, injectedRoles(), internalRequest())
+            }
+
+        assertEquals(listOf("plugin|role_a", null, null), seen)
+        val workerState = worker.submit<List<Any?>> { listOf(injectedRoles(), internalRequest()) }.get(10, TimeUnit.SECONDS)
+        assertEquals("the worker has nothing injected afterwards", listOf(null, null), workerState)
     }
 
     private fun context(id: String, role: String) =

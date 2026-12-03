@@ -286,7 +286,8 @@ fun <T> XContentParser.parseWithType(
  * back when the coroutine leaves it.
  *
  * Use it through [withClosableContext], which also restores the caller's context when the block returns. Changes the
- * block makes to the thread context are lost at each suspension.
+ * block makes to the thread context are lost at each suspension. An inner element started on a thread that already
+ * holds an outer element keeps the outer roles until it suspends, because the injection skips values that are already set.
  */
 class IndexManagementSecurityContext(
     private val id: String,
