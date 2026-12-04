@@ -53,6 +53,7 @@ import org.opensearch.search.aggregations.bucket.composite.CompositeAggregation
 import org.opensearch.search.aggregations.bucket.composite.CompositeAggregationBuilder
 import org.opensearch.search.aggregations.bucket.composite.CompositeValuesSourceBuilder
 import org.opensearch.search.aggregations.metrics.InternalAvg
+import org.opensearch.search.aggregations.metrics.InternalCardinality
 import org.opensearch.search.aggregations.metrics.InternalMax
 import org.opensearch.search.aggregations.metrics.InternalMin
 import org.opensearch.search.aggregations.metrics.InternalSum
@@ -412,14 +413,14 @@ class TransformSearchService(
         }
 
         internal fun getAggregationValue(aggregation: Aggregation, targetIndexDateFieldMappings: Map<String, Any>): Any? = when (aggregation) {
-            is InternalSum, is InternalMin, is InternalMax, is InternalAvg, is InternalValueCount -> {
+            is InternalSum, is InternalMin, is InternalMax, is InternalAvg, is InternalValueCount, is InternalCardinality -> {
                 val agg = aggregation as NumericMetricsAggregation.SingleValue
                 /*
                  * When date filed is used in transform aggregation (min, max avg), the value of the field is in exponential format
                  * which is not allowed since the target index mapping for date field is strict_date_optional_time||epoch_millis
                  * That's why the exponential value is transformed to long: agg.value().toLong()
                  */
-                if (aggregation is InternalValueCount || aggregation is InternalSum || !targetIndexDateFieldMappings.containsKey(agg.name)) {
+                if (aggregation is InternalValueCount || aggregation is InternalCardinality || aggregation is InternalSum || !targetIndexDateFieldMappings.containsKey(agg.name)) {
                     // a group with no value for the field gives avg NaN, max -Infinity, min Infinity: null, as PPL does
                     agg.value().takeIf { it.isFinite() }
                 } else {

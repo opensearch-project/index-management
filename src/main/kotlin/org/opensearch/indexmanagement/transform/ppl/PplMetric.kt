@@ -67,6 +67,10 @@ class PplResponse(sin: StreamInput) : ActionResponse() {
  */
 object PplMetric {
     private const val ALIAS = "m"
+    private val CLOCK_FUNCTIONS = setOf(
+        "NOW", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "SYSDATE",
+        "UTC_TIMESTAMP", "UTC_DATE", "UTC_TIME", "CURDATE", "CURTIME",
+    )
     private val CLIENT_ERRORS = setOf("SyntaxCheckException", "SemanticCheckException", "ExpressionEvaluationException")
 
     @Suppress("UNCHECKED_CAST")
@@ -132,15 +136,38 @@ object PplMetric {
         }
     }
 
+    internal fun rejectClockFunctions(name: String, call: String, logical: Any?) {
+        // shortcut: a denylist of the functions that read the clock; a new one added to PPL slips through until listed here
+        fun walk(n: Any?) {
+            when (n) {
+                is Map<*, *> -> {
+                    val fn = (n["op"] as? Map<*, *>)?.get("name") as? String
+                    val noArgs = (n["operands"] as? List<*>)?.isEmpty() == true
+                    require(fn !in CLOCK_FUNCTIONS && !(fn == "UNIX_TIMESTAMP" && noArgs)) {
+                        "ppl metric [$name]: [$call] reads the clock ([$fn]); the value would be frozen when the transform is created"
+                    }
+                    n.values.forEach(::walk)
+                }
+                is List<*> -> n.forEach(::walk)
+            }
+        }
+        walk(logical)
+    }
+
     // `physical.rels[*].sourceBuilder` of the json_tree explain is the pushed-down search request as an object.
     @Suppress("UNCHECKED_CAST")
     fun extractAggregation(name: String, call: String, explainJson: String): Map<String, Any?> {
-        val physical = (parse(explainJson)["calcite"] as? Map<String, Any?>)?.get("physical") as? Map<String, Any?>
+        val calcite = parse(explainJson)["calcite"] as? Map<String, Any?>
+        rejectClockFunctions(name, call, calcite?.get("logical"))
+        val physical = calcite?.get("physical") as? Map<String, Any?>
             ?: throw IllegalArgumentException("ppl metric [$name]: no calcite plan returned for [$call]")
         val rels = physical["rels"] as? List<Map<String, Any?>> ?: emptyList()
         val dsl = rels.firstNotNullOfOrNull { it["sourceBuilder"] as? Map<String, Any?> }
             ?: throw IllegalArgumentException("ppl metric [$name]: [$call] was not pushed down as a search")
         val aggs = dsl["aggregations"] as? Map<String, Any?>
+        require(aggs != null || !call.trim().startsWith("count(")) {
+            "ppl metric [$name]: [$call] is already written to every bucket as _doc_count; remove this metric"
+        }
         // count() pushes down to track_total_hits, not an aggregation: it is the bucket's _doc_count in a transform.
         require(aggs != null && aggs.size == 1 && aggs.containsKey(ALIAS)) {
             "ppl metric [$name]: [$call] must be one aggregate that pushes down to a single aggregation (count() is _doc_count)"

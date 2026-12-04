@@ -5,11 +5,13 @@
 
 package org.opensearch.indexmanagement.transform
 
+import org.opensearch.indexmanagement.transform.model.Transform
 import org.opensearch.search.DocValueFormat
 import org.opensearch.search.aggregations.metrics.InternalAvg
 import org.opensearch.search.aggregations.metrics.InternalMax
 import org.opensearch.search.aggregations.metrics.InternalMin
 import org.opensearch.search.aggregations.metrics.InternalSum
+import org.opensearch.search.aggregations.metrics.internalCardinalityOf
 import org.opensearch.test.OpenSearchTestCase
 
 class TransformAggregationValueTests : OpenSearchTestCase() {
@@ -33,5 +35,11 @@ class TransformAggregationValueTests : OpenSearchTestCase() {
         assertEquals(7.0, value(InternalMax("m", 7.0, DocValueFormat.RAW, emptyMap())))
         assertEquals(0.0, value(InternalSum("s", 0.0, DocValueFormat.RAW, emptyMap())))
         assertEquals(1000L, value(InternalMax("d", 1000.0, DocValueFormat.RAW, emptyMap()), mapOf("d" to "x")))
+    }
+
+    // ppl `dc(f)` pushes down as a cardinality aggregation
+    fun `test cardinality is an allowed transform aggregation with a numeric value`() {
+        assertTrue(Transform.supportedAggregations.contains("cardinality"))
+        assertEquals(3.0, value(internalCardinalityOf("dc", 11L, 222222L, 33333333L)))
     }
 }
