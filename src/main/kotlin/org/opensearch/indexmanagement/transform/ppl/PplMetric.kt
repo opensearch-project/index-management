@@ -76,6 +76,11 @@ object PplMetric {
     )
     private val CLIENT_ERRORS = setOf("SyntaxCheckException", "SemanticCheckException", "ExpressionEvaluationException", "CalciteUnsupportedException")
 
+    @Suppress("UNCHECKED_CAST")
+    fun hasPplMetric(body: Map<String, Any?>): Boolean =
+        ((body["transform"] as? Map<String, Any?>)?.get("aggregations") as? Map<String, Any?>)
+            ?.values?.any { (it as? Map<String, Any?>)?.containsKey("ppl") == true } == true
+
     @Suppress("UNCHECKED_CAST", "ReturnCount")
     fun resolve(client: NodeClient, body: Map<String, Any?>, done: ActionListener<Map<String, Any?>>) {
         val transform = body["transform"] as? Map<String, Any?> ?: return done.onResponse(body)

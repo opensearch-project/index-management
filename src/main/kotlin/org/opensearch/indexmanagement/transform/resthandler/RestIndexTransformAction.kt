@@ -59,8 +59,18 @@ class RestIndexTransformAction : BaseRestHandler() {
             } else {
                 WriteRequest.RefreshPolicy.IMMEDIATE
             }
-        // POC: resolve `"ppl"` metrics into plain aggregation DSL (async, through the SQL plugin), then parse as before.
         val body = request.contentParser().map()
+        if (!PplMetric.hasPplMetric(body)) {
+            // no ppl metric: parse the original bytes exactly as before, so errors and their positions are unchanged
+            val transform =
+                request.contentParser().parseWithType(id = id, seqNo = seqNo, primaryTerm = primaryTerm, parse = Transform.Companion::parse)
+                    .copy(updatedAt = Instant.now())
+            val indexTransformRequest = IndexTransformRequest(transform, refreshPolicy)
+            return RestChannelConsumer { channel ->
+                client.execute(IndexTransformAction.INSTANCE, indexTransformRequest, indexTransformResponse(channel))
+            }
+        }
+        // resolve `"ppl"` metrics into plain aggregation DSL (async, through the SQL plugin), then parse the resolved body
         val registry = request.xContentRegistry
         return RestChannelConsumer { channel ->
             PplMetric.resolve(
