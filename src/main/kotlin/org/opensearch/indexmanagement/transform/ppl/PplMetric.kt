@@ -332,7 +332,7 @@ object PplMetric {
                 @Suppress("UNCHECKED_CAST")
                 drift(name, call, stored[name] as Map<String, Any?>, json) { normalize(name, it) }
             } catch (e: Exception) {
-                "ppl metric [$name]: [$call] can no longer be planned: ${e.message}"
+                "ppl metric [$name]: [$call] can no longer be planned: ${e.message?.removePrefix("ppl metric [$name]: ")}"
             }
         }
     }
