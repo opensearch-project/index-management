@@ -7,7 +7,16 @@ package org.opensearch.indexmanagement.transform.ppl
 
 import org.opensearch.ExceptionsHelper
 import org.opensearch.OpenSearchSecurityException
+import org.opensearch.common.settings.Settings
+import org.opensearch.common.xcontent.LoggingDeprecationHandler
+import org.opensearch.common.xcontent.XContentType
 import org.opensearch.core.rest.RestStatus
+import org.opensearch.core.xcontent.NamedXContentRegistry
+import org.opensearch.indexmanagement.indexstatemanagement.util.XCONTENT_WITHOUT_TYPE
+import org.opensearch.indexmanagement.transform.model.Transform
+import org.opensearch.indexmanagement.transform.randomTransform
+import org.opensearch.indexmanagement.transform.toJsonString
+import org.opensearch.search.SearchModule
 import org.opensearch.test.OpenSearchTestCase
 
 class PplMetricTests : OpenSearchTestCase() {
@@ -41,12 +50,18 @@ class PplMetricTests : OpenSearchTestCase() {
     // the SQL plugin's own exception types, matched by simple name because ISM has no compile dependency on it
     private class SyntaxCheckException(msg: String) : RuntimeException(msg)
 
+    private class CalciteUnsupportedException : RuntimeException(null as String?, AssertionError())
+
     fun `test a query the caller got wrong is a 400, an unknown failure stays a 500`() {
         val parse = PplMetric.toClientError("kb", SyntaxCheckException("[+] is not a valid term"))
         assertEquals(RestStatus.BAD_REQUEST, ExceptionsHelper.status(parse))
         val field = PplMetric.toClientError("kb", ErrorReport(IllegalArgumentException("Field [nosuch] not found.")))
         assertEquals(RestStatus.BAD_REQUEST, ExceptionsHelper.status(field))
         assertTrue(field.message!!, field.message!!.contains("Field [nosuch] not found."))
+        // PPL itself rejects the query (e.g. a text field's keyword sub-field) with no message at all
+        val unsupported = PplMetric.toClientError("kb", CalciteUnsupportedException())
+        assertEquals(RestStatus.BAD_REQUEST, ExceptionsHelper.status(unsupported))
+        assertTrue(unsupported.message!!, unsupported.message!!.contains("CalciteUnsupportedException"))
         val bug = PplMetric.toClientError("kb", NullPointerException("boom"))
         assertEquals(RestStatus.INTERNAL_SERVER_ERROR, ExceptionsHelper.status(bug))
     }
@@ -71,6 +86,12 @@ class PplMetricTests : OpenSearchTestCase() {
         assertTrue(e.message!!, e.message!!.contains("[count()] is already written to every bucket as _doc_count"))
     }
 
+    fun `test count of a field is not claimed to be _doc_count`() {
+        val noAgg = explain("""{"size":0,"track_total_hits":2147483647}""")
+        val e = expectThrows(IllegalArgumentException::class.java) { PplMetric.extractAggregation("n", "count(latency)", noAgg) }
+        assertFalse(e.message!!, e.message!!.contains("already written"))
+    }
+
     fun `test functions of the row are accepted`() {
         val exprs = listOf(op("UNIX_TIMESTAMP", """[{"input":0}]"""), op("HOUR", """[{"input":1}]"""))
         assertEquals(setOf("sum"), PplMetric.extractAggregation("t", "max(hour(ts))", explain(sumDsl, exprs)).keys)
@@ -84,4 +105,27 @@ class PplMetricTests : OpenSearchTestCase() {
         assertEquals("opensearch_compounded_script", script["lang"])
         assertEquals("""{"a":"}"}""", script["source"])
     }
+
+    // A transform created with a ppl metric stores only the resolved aggregation (script and all). It must parse, serialize and
+    // parse again unchanged, since that is the path the job takes every time it is loaded from the config index.
+    fun `test the stored aggregation survives the parse and serialize round trip`() {
+        val agg = PplMetric.extractAggregation("kb", "sum(bytes / 1024)", explain(sumDsl))
+
+        @Suppress("UNCHECKED_CAST")
+        val body = parseMap(randomTransform().toJsonString(XCONTENT_WITHOUT_TYPE)).toMutableMap()
+        body["aggregations"] = mapOf("kb" to agg)
+        val registry = NamedXContentRegistry(SearchModule(Settings.EMPTY, emptyList()).namedXContents)
+        fun parser(json: String) = XContentType.JSON.xContent().createParser(registry, LoggingDeprecationHandler.INSTANCE, json).also { it.nextToken() }
+
+        val first = Transform.parse(parser(PplMetric.toJson(body)), "t", 1, 1)
+        val stored = first.toJsonString(XCONTENT_WITHOUT_TYPE)
+        assertFalse(stored, stored.contains("\"ppl\""))
+        assertTrue(stored, stored.contains("opensearch_compounded_script"))
+        val second = Transform.parse(parser(stored), "t", 1, 1)
+        assertEquals(first.aggregations, second.aggregations)
+        assertEquals(first, second)
+    }
+
+    private fun parseMap(json: String): Map<String, Any?> = XContentType.JSON.xContent()
+        .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, json).use { it.map() }
 }

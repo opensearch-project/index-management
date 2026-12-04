@@ -9,7 +9,6 @@ import org.opensearch.action.support.WriteRequest
 import org.opensearch.common.xcontent.LoggingDeprecationHandler
 import org.opensearch.common.xcontent.XContentType
 import org.opensearch.core.action.ActionListener
-import org.opensearch.indexmanagement.transform.ppl.PplMetric
 import org.opensearch.core.rest.RestStatus
 import org.opensearch.core.xcontent.ToXContent
 import org.opensearch.index.seqno.SequenceNumbers
@@ -19,6 +18,7 @@ import org.opensearch.indexmanagement.transform.action.index.IndexTransformActio
 import org.opensearch.indexmanagement.transform.action.index.IndexTransformRequest
 import org.opensearch.indexmanagement.transform.action.index.IndexTransformResponse
 import org.opensearch.indexmanagement.transform.model.Transform
+import org.opensearch.indexmanagement.transform.ppl.PplMetric
 import org.opensearch.indexmanagement.util.IF_PRIMARY_TERM
 import org.opensearch.indexmanagement.util.IF_SEQ_NO
 import org.opensearch.indexmanagement.util.NO_ID

@@ -10,15 +10,15 @@ import org.opensearch.OpenSearchStatusException
 import org.opensearch.action.ActionRequest
 import org.opensearch.action.ActionRequestValidationException
 import org.opensearch.action.ActionType
+import org.opensearch.common.io.stream.BytesStreamOutput
 import org.opensearch.common.xcontent.LoggingDeprecationHandler
 import org.opensearch.common.xcontent.XContentFactory
 import org.opensearch.common.xcontent.XContentType
 import org.opensearch.core.action.ActionListener
 import org.opensearch.core.action.ActionResponse
-import org.opensearch.core.rest.RestStatus
-import org.opensearch.common.io.stream.BytesStreamOutput
 import org.opensearch.core.common.io.stream.StreamInput
 import org.opensearch.core.common.io.stream.StreamOutput
+import org.opensearch.core.rest.RestStatus
 import org.opensearch.core.xcontent.NamedXContentRegistry
 import org.opensearch.transport.client.node.NodeClient
 
@@ -56,7 +56,9 @@ class PplRequest(private val query: String) : ActionRequest() {
 }
 
 class PplResponse(sin: StreamInput) : ActionResponse() {
-    val result: String = sin.readString().also { sin.readString() /* contentType */ }
+    val result: String = sin.readString().also {
+        sin.readString() /* contentType */
+    }
     override fun writeTo(out: StreamOutput) = throw UnsupportedOperationException()
 }
 
@@ -67,13 +69,14 @@ class PplResponse(sin: StreamInput) : ActionResponse() {
  */
 object PplMetric {
     private const val ALIAS = "m"
+    private const val MAX_CAUSE_DEPTH = 10
     private val CLOCK_FUNCTIONS = setOf(
         "NOW", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "SYSDATE",
         "UTC_TIMESTAMP", "UTC_DATE", "UTC_TIME", "CURDATE", "CURTIME",
     )
-    private val CLIENT_ERRORS = setOf("SyntaxCheckException", "SemanticCheckException", "ExpressionEvaluationException")
+    private val CLIENT_ERRORS = setOf("SyntaxCheckException", "SemanticCheckException", "ExpressionEvaluationException", "CalciteUnsupportedException")
 
-    @Suppress("UNCHECKED_CAST")
+    @Suppress("UNCHECKED_CAST", "ReturnCount")
     fun resolve(client: NodeClient, body: Map<String, Any?>, done: ActionListener<Map<String, Any?>>) {
         val transform = body["transform"] as? Map<String, Any?> ?: return done.onResponse(body)
         val aggs = transform["aggregations"] as? Map<String, Any?> ?: return done.onResponse(body)
@@ -110,18 +113,19 @@ object PplMetric {
     }
 
     // Errors of the explain call that are the caller's to fix get a 4xx instead of the 500 the transport layer would give.
+    @Suppress("ReturnCount")
     fun toClientError(name: String, e: Exception): Exception {
         // NodeClient has no transport action under the name: the SQL plugin is not installed on this node
         if (e is IllegalStateException && e.message?.startsWith("failed to find action") == true) {
             return OpenSearchStatusException("ppl metric [$name]: SQL plugin required (opensearch-sql is not installed)", RestStatus.BAD_REQUEST)
         }
-        val chain = generateSequence<Throwable>(e) { it.cause }.take(10).toList()
+        val chain = generateSequence<Throwable>(e) { it.cause }.take(MAX_CAUSE_DEPTH).toList()
         // security plugin denial (e.g. no read on the source): keep its status
         val denied = chain.firstOrNull { it is OpenSearchException && it.status().let { s -> s == RestStatus.FORBIDDEN || s == RestStatus.UNAUTHORIZED } }
         if (denied is OpenSearchException) return OpenSearchStatusException(denied.message, denied.status(), e)
         // SQL plugin exception types are matched by simple name: ISM has no compile dependency on the SQL plugin
         val bad = chain.firstOrNull { it is IllegalArgumentException || it.javaClass.simpleName in CLIENT_ERRORS }
-        if (bad != null) return OpenSearchStatusException("ppl metric [$name]: ${bad.message}", RestStatus.BAD_REQUEST, e)
+        if (bad != null) return OpenSearchStatusException("ppl metric [$name]: ${bad.message ?: bad.javaClass.simpleName}", RestStatus.BAD_REQUEST, e)
         return e
     }
 
@@ -148,6 +152,7 @@ object PplMetric {
                     }
                     n.values.forEach(::walk)
                 }
+
                 is List<*> -> n.forEach(::walk)
             }
         }
@@ -165,7 +170,7 @@ object PplMetric {
         val dsl = rels.firstNotNullOfOrNull { it["sourceBuilder"] as? Map<String, Any?> }
             ?: throw IllegalArgumentException("ppl metric [$name]: [$call] was not pushed down as a search")
         val aggs = dsl["aggregations"] as? Map<String, Any?>
-        require(aggs != null || !call.trim().startsWith("count(")) {
+        require(aggs != null || call.replace(" ", "") != "count()") {
             "ppl metric [$name]: [$call] is already written to every bucket as _doc_count; remove this metric"
         }
         // count() pushes down to track_total_hits, not an aggregation: it is the bucket's _doc_count in a transform.

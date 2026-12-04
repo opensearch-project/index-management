@@ -420,7 +420,8 @@ class TransformSearchService(
                  * which is not allowed since the target index mapping for date field is strict_date_optional_time||epoch_millis
                  * That's why the exponential value is transformed to long: agg.value().toLong()
                  */
-                if (aggregation is InternalValueCount || aggregation is InternalCardinality || aggregation is InternalSum || !targetIndexDateFieldMappings.containsKey(agg.name)) {
+                val isCount = aggregation is InternalValueCount || aggregation is InternalCardinality || aggregation is InternalSum
+                if (isCount || !targetIndexDateFieldMappings.containsKey(agg.name)) {
                     // a group with no value for the field gives avg NaN, max -Infinity, min Infinity: null, as PPL does
                     agg.value().takeIf { it.isFinite() }
                 } else {
