@@ -20,6 +20,9 @@ import org.opensearch.core.common.io.stream.StreamInput
 import org.opensearch.core.common.io.stream.StreamOutput
 import org.opensearch.core.rest.RestStatus
 import org.opensearch.core.xcontent.NamedXContentRegistry
+import org.opensearch.core.xcontent.ToXContent
+import org.opensearch.indexmanagement.opensearchapi.suspendUntil
+import org.opensearch.indexmanagement.transform.model.Transform
 import org.opensearch.search.aggregations.AggregationBuilder
 import org.opensearch.search.aggregations.AggregatorFactories
 import org.opensearch.transport.client.Client
@@ -70,6 +73,7 @@ class PplResponse(sin: StreamInput) : ActionResponse() {
  * asks the SQL plugin to EXPLAIN `source=<index> | stats <call> as m` and lifts the pushed-down `aggregations.m`.
  * What is stored in the transform is that DSL (a sum/avg/min/max whose script is a serialized Calcite expression).
  */
+@Suppress("TooManyFunctions")
 object PplMetric {
     private const val ALIAS = "m"
     private const val MAX_CAUSE_DEPTH = 10
@@ -135,18 +139,21 @@ object PplMetric {
             } catch (e: OpenSearchStatusException) {
                 return done.onFailure(e)
             }
-            explain(client, name, source, call, object : ActionListener<String> {
-                override fun onResponse(explainJson: String) {
-                    try {
-                        resolved[name] = extractAggregation(name, call, explainJson)
-                    } catch (e: Exception) {
-                        return done.onFailure(e)
+            explain(
+                client, name, source, call,
+                object : ActionListener<String> {
+                    override fun onResponse(explainJson: String) {
+                        try {
+                            resolved[name] = extractAggregation(name, call, explainJson)
+                        } catch (e: Exception) {
+                            return done.onFailure(e)
+                        }
+                        next(i + 1)
                     }
-                    next(i + 1)
-                }
 
-                override fun onFailure(e: Exception) = done.onFailure(e)
-            })
+                    override fun onFailure(e: Exception) = done.onFailure(e)
+                },
+            )
         }
         next(0)
     }
@@ -288,11 +295,46 @@ object PplMetric {
      * aggregation is no longer what the text means, or null. The planning moment is in the script params and is ignored.
      * shortcut: any plan difference counts, so a SQL plugin upgrade that changes the script encoding also reports (fix: PUT again).
      */
-    fun drift(name: String, call: String, stored: Map<String, Any?>, explainJson: String): String? {
-        val fresh = extractAggregation(name, call, explainJson)
+    fun drift(
+        name: String,
+        call: String,
+        stored: Map<String, Any?>,
+        explainJson: String,
+        normalize: (Map<String, Any?>) -> Map<String, Any?> = { it },
+    ): String? {
+        val fresh = normalize(extractAggregation(name, call, explainJson))
         if (withoutPlanTime(stored) == withoutPlanTime(fresh)) return null
         return "ppl metric [$name]: [$call] now plans to a different aggregation than the stored one " +
             "(the source mapping changed, or the SQL plugin was upgraded); PUT the transform again to re-plan it"
+    }
+
+    /**
+     * Run by the job before it works: plans every ppl metric of the transform again. Returns the failure reason, or null when all
+     * still plan to the stored aggregation. Both sides go through the transform's own aggregation parser and serializer first.
+     */
+    suspend fun checkDrift(client: Client, registry: NamedXContentRegistry, transform: Transform): String? {
+        val metrics = transform.aggregations.aggregatorFactories.mapNotNull { a -> (a.metadata?.get("ppl") as? String)?.let { a.name to it } }
+        if (metrics.isEmpty()) return null
+        fun toMap(b: AggregatorFactories.Builder): Map<String, Any?> =
+            parse(XContentFactory.jsonBuilder().also { b.toXContent(it, ToXContent.EMPTY_PARAMS) }.toString())
+        val stored = toMap(transform.aggregations)
+
+        @Suppress("UNCHECKED_CAST")
+        fun normalize(name: String, agg: Map<String, Any?>): Map<String, Any?> {
+            val json = toJson(mapOf(name to agg))
+            val xcp = XContentType.JSON.xContent().createParser(registry, LoggingDeprecationHandler.INSTANCE, json).also { it.nextToken() }
+            return toMap(AggregatorFactories.parseAggregators(xcp))[name] as Map<String, Any?>
+        }
+        return metrics.firstNotNullOfOrNull { (name, call) ->
+            try {
+                val json = client.suspendUntil<Client, String> { explain(this, name, transform.sourceIndex, call, it) }
+
+                @Suppress("UNCHECKED_CAST")
+                drift(name, call, stored[name] as Map<String, Any?>, json) { normalize(name, it) }
+            } catch (e: Exception) {
+                "ppl metric [$name]: [$call] can no longer be planned: ${e.message}"
+            }
+        }
     }
 
     private fun withoutPlanTime(v: Any?): Any? = when (v) {
