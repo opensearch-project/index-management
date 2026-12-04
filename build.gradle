@@ -5,6 +5,7 @@
 
 
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.opensearch.gradle.info.BuildParams
 import org.opensearch.gradle.testclusters.OpenSearchCluster
 import org.opensearch.gradle.testclusters.StandaloneRestIntegTestTask
 
@@ -410,6 +411,10 @@ def _numNodes = findProperty('numNodes') as Integer ?: 1
 testClusters.integTest {
     plugin(project.tasks.bundlePlugin.archiveFile)
     testDistribution = "ARCHIVE"
+    // https://bugs.openjdk.org/browse/JDK-8394781
+    if (BuildParams.runtimeJavaVersion >= JavaVersion.VERSION_23) {
+        jvmArgs("-XX:+UnlockDiagnosticVMOptions", "-XX:-ReduceAllocationMerges")
+    }
     // Cluster shrink exception thrown if we try to set numberOfNodes to 1, so only apply if > 1
     if (_numNodes > 1) numberOfNodes = _numNodes
     // When running integration tests it doesn't forward the --debug-jvm to the cluster anymore
