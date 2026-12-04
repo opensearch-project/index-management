@@ -20,6 +20,9 @@ import org.opensearch.core.common.io.stream.StreamInput
 import org.opensearch.core.common.io.stream.StreamOutput
 import org.opensearch.core.rest.RestStatus
 import org.opensearch.core.xcontent.NamedXContentRegistry
+import org.opensearch.search.aggregations.AggregationBuilder
+import org.opensearch.search.aggregations.AggregatorFactories
+import org.opensearch.transport.client.Client
 import org.opensearch.transport.client.node.NodeClient
 
 // The SQL plugin's transport action, re-declared by wire format so ISM needs no compile-time dependency on the SQL plugin.
@@ -89,17 +92,32 @@ object PplMetric {
     private const val ASCII_MAX = 127
     private val CLIENT_ERRORS = setOf("SyntaxCheckException", "SemanticCheckException", "ExpressionEvaluationException", "CalciteUnsupportedException")
 
+    /**
+     * The ppl text of one aggregation of a transform body: `{"ppl": "..."}` as written by the user, or `meta.ppl` as GET returns it
+     * next to the stored script. When a body has both a script and `meta.ppl` (a pasted GET), the text wins and the script is re-planned.
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun pplText(agg: Map<String, Any?>): String? {
+        if (agg.containsKey("ppl")) {
+            if (agg.keys.any { it != "ppl" && it != "meta" }) {
+                throw OpenSearchStatusException("ppl metric: give either [ppl] or an aggregation, not both", RestStatus.BAD_REQUEST)
+            }
+            return agg["ppl"] as? String
+        }
+        return (agg["meta"] as? Map<String, Any?>)?.get("ppl") as? String
+    }
+
     @Suppress("UNCHECKED_CAST")
     fun hasPplMetric(body: Map<String, Any?>): Boolean =
         ((body["transform"] as? Map<String, Any?>)?.get("aggregations") as? Map<String, Any?>)
-            ?.values?.any { (it as? Map<String, Any?>)?.containsKey("ppl") == true } == true
+            ?.values?.any { (it as? Map<String, Any?>)?.let { a -> a.containsKey("ppl") || pplText(a) != null } == true } == true
 
     @Suppress("UNCHECKED_CAST", "ReturnCount")
     fun resolve(client: NodeClient, body: Map<String, Any?>, done: ActionListener<Map<String, Any?>>) {
         val transform = body["transform"] as? Map<String, Any?> ?: return done.onResponse(body)
         val aggs = transform["aggregations"] as? Map<String, Any?> ?: return done.onResponse(body)
         val source = transform["source_index"] as? String ?: return done.onResponse(body)
-        val pending = aggs.entries.filter { (it.value as? Map<String, Any?>)?.containsKey("ppl") == true }
+        val pending = aggs.entries.filter { (it.value as? Map<String, Any?>)?.let { a -> a.containsKey("ppl") || pplText(a) != null } == true }
         if (pending.isEmpty()) return done.onResponse(body)
         val resolved = LinkedHashMap(aggs)
         fun next(i: Int) {
@@ -107,32 +125,51 @@ object PplMetric {
                 return done.onResponse(body + ("transform" to (transform + ("aggregations" to resolved))))
             }
             val name = pending[i].key
-            val call = (pending[i].value as Map<String, Any?>)["ppl"] as? String
-                ?: return done.onFailure(IllegalArgumentException("ppl metric [$name] must be a string"))
+            val call = try {
+                pplText(pending[i].value as Map<String, Any?>)
+            } catch (e: OpenSearchStatusException) {
+                return done.onFailure(e)
+            } ?: return done.onFailure(IllegalArgumentException("ppl metric [$name] must be a string"))
             try {
                 validate(name, source, call)
             } catch (e: OpenSearchStatusException) {
                 return done.onFailure(e)
             }
-            val listener = object : ActionListener<ActionResponse> {
-                override fun onResponse(response: ActionResponse) {
+            explain(client, name, source, call, object : ActionListener<String> {
+                override fun onResponse(explainJson: String) {
                     try {
-                        resolved[name] = extractAggregation(name, call, asPplResponse(response).result)
-                        next(i + 1)
+                        resolved[name] = extractAggregation(name, call, explainJson)
                     } catch (e: Exception) {
-                        done.onFailure(e)
+                        return done.onFailure(e)
                     }
+                    next(i + 1)
                 }
 
-                override fun onFailure(e: Exception) = done.onFailure(toClientError(name, e))
-            }
-            try {
-                client.execute(PplAction.INSTANCE, PplRequest("source=$source | stats $call as $ALIAS"), listener)
-            } catch (e: Exception) {
-                done.onFailure(toClientError(name, e))
-            }
+                override fun onFailure(e: Exception) = done.onFailure(e)
+            })
         }
         next(0)
+    }
+
+    /** Plans `source=<source> | stats <call> as m` in the SQL plugin; the listener gets the json_tree explain, or a 4xx/5xx error. */
+    fun explain(client: Client, name: String, source: String, call: String, listener: ActionListener<String>) {
+        val onPlan = object : ActionListener<ActionResponse> {
+            override fun onResponse(response: ActionResponse) {
+                val json = try {
+                    asPplResponse(response).result
+                } catch (e: Exception) {
+                    return listener.onFailure(e)
+                }
+                listener.onResponse(json)
+            }
+
+            override fun onFailure(e: Exception) = listener.onFailure(toClientError(name, e))
+        }
+        try {
+            client.execute(PplAction.INSTANCE, PplRequest("source=$source | stats $call as $ALIAS"), onPlan)
+        } catch (e: Exception) {
+            listener.onFailure(toClientError(name, e))
+        }
     }
 
     /**
@@ -242,7 +279,34 @@ object PplMetric {
         require(agg.keys.size == 1 && agg.keys.first() in LIFTED_TYPES) {
             "ppl metric [$name]: [$call] pushes down to ${agg.keys}, which a transform cannot store; supported: ${LIFTED_TYPES.joinToString()}"
         }
-        return agg
+        @Suppress("UNCHECKED_CAST")
+        return agg + ("meta" to ((agg["meta"] as? Map<String, Any?> ?: emptyMap()) + ("ppl" to call)))
+    }
+
+    /**
+     * Schema drift: the script of a ppl metric is planned once, at PUT. Plans the stored text again and returns why the stored
+     * aggregation is no longer what the text means, or null. The planning moment is in the script params and is ignored.
+     * shortcut: any plan difference counts, so a SQL plugin upgrade that changes the script encoding also reports (fix: PUT again).
+     */
+    fun drift(name: String, call: String, stored: Map<String, Any?>, explainJson: String): String? {
+        val fresh = extractAggregation(name, call, explainJson)
+        if (withoutPlanTime(stored) == withoutPlanTime(fresh)) return null
+        return "ppl metric [$name]: [$call] now plans to a different aggregation than the stored one " +
+            "(the source mapping changed, or the SQL plugin was upgraded); PUT the transform again to re-plan it"
+    }
+
+    private fun withoutPlanTime(v: Any?): Any? = when (v) {
+        is Map<*, *> -> v.filterKeys { it != "utcTimestamp" }.mapValues { withoutPlanTime(it.value) }
+        is List<*> -> v.map(::withoutPlanTime)
+        else -> v
+    }
+
+    /** Aggregations are immutable once created; a metric re-planned from the same ppl text is not a change (the plan time differs). */
+    fun sameAggregations(old: AggregatorFactories.Builder, new: AggregatorFactories.Builder): Boolean {
+        fun ppl(a: AggregationBuilder) = a.metadata?.get("ppl") as? String
+        val n = new.aggregatorFactories.associateBy { it.name }
+        return old.aggregatorFactories.size == n.size && new.pipelineAggregatorFactories.toList() == old.pipelineAggregatorFactories.toList() &&
+            old.aggregatorFactories.all { o -> n[o.name]?.let { x -> if (ppl(o) != null && ppl(x) != null) ppl(o) == ppl(x) else o == x } == true }
     }
 
     private fun parse(json: String): Map<String, Any?> = XContentType.JSON.xContent()

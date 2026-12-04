@@ -16,7 +16,11 @@ import org.opensearch.indexmanagement.indexstatemanagement.util.XCONTENT_WITHOUT
 import org.opensearch.indexmanagement.transform.model.Transform
 import org.opensearch.indexmanagement.transform.randomTransform
 import org.opensearch.indexmanagement.transform.toJsonString
+import org.opensearch.script.Script
+import org.opensearch.script.ScriptType
 import org.opensearch.search.SearchModule
+import org.opensearch.search.aggregations.AggregationBuilders
+import org.opensearch.search.aggregations.AggregatorFactories
 import org.opensearch.test.OpenSearchTestCase
 
 class PplMetricTests : OpenSearchTestCase() {
@@ -94,12 +98,12 @@ class PplMetricTests : OpenSearchTestCase() {
 
     fun `test functions of the row are accepted`() {
         val exprs = listOf(op("UNIX_TIMESTAMP", """[{"input":0}]"""), op("HOUR", """[{"input":1}]"""))
-        assertEquals(setOf("sum"), PplMetric.extractAggregation("t", "max(hour(ts))", explain(sumDsl, exprs)).keys)
+        assertEquals(setOf("sum", "meta"), PplMetric.extractAggregation("t", "max(hour(ts))", explain(sumDsl, exprs)).keys)
     }
 
     fun `test extracts the single pushed down aggregation from the json_tree explain`() {
         val agg = PplMetric.extractAggregation("kb", "sum(bytes / 1024)", explain(sumDsl))
-        assertEquals(setOf("sum"), agg.keys)
+        assertEquals(setOf("sum", "meta"), agg.keys)
         @Suppress("UNCHECKED_CAST")
         val script = (agg["sum"] as Map<String, Any?>)["script"] as Map<String, Any?>
         assertEquals("opensearch_compounded_script", script["lang"])
@@ -119,11 +123,50 @@ class PplMetricTests : OpenSearchTestCase() {
 
         val first = Transform.parse(parser(PplMetric.toJson(body)), "t", 1, 1)
         val stored = first.toJsonString(XCONTENT_WITHOUT_TYPE)
-        assertFalse(stored, stored.contains("\"ppl\""))
+        assertTrue(stored, stored.contains("\"meta\":{\"ppl\":\"sum(bytes / 1024)\"}"))
         assertTrue(stored, stored.contains("opensearch_compounded_script"))
         val second = Transform.parse(parser(stored), "t", 1, 1)
         assertEquals(first.aggregations, second.aggregations)
         assertEquals(first, second)
+    }
+
+    fun `test the lifted aggregation keeps the ppl text in meta so GET shows it`() {
+        val agg = PplMetric.extractAggregation("kb", "sum(bytes / 1024)", explain(sumDsl))
+        assertEquals(mapOf("ppl" to "sum(bytes / 1024)"), agg["meta"])
+    }
+
+    fun `test a body that came back from GET is a ppl metric again, and the ppl text wins over the stored script`() {
+        val fromGet = mapOf("transform" to mapOf("aggregations" to mapOf("kb" to mapOf("sum" to mapOf("field" to "x"), "meta" to mapOf("ppl" to "sum(a)")))))
+        assertTrue(PplMetric.hasPplMetric(fromGet))
+        assertEquals("sum(a)", PplMetric.pplText(mapOf("sum" to mapOf("field" to "x"), "meta" to mapOf("ppl" to "sum(a)"))))
+        assertEquals("sum(b)", PplMetric.pplText(mapOf("ppl" to "sum(b)")))
+        assertNull(PplMetric.pplText(mapOf("sum" to mapOf("field" to "x"))))
+        val both = expectThrows(Exception::class.java) { PplMetric.pplText(mapOf("ppl" to "sum(b)", "sum" to mapOf("field" to "x"))) }
+        assertEquals(RestStatus.BAD_REQUEST, ExceptionsHelper.status(both))
+    }
+
+    // The explain puts the clock of the planning moment into the script params, so two plans of the same call are never equal as text.
+    fun `test drift is a plan that differs from the stored one, not a different planning time`() {
+        val stored = PplMetric.extractAggregation("kb", "sum(bytes / 1024)", explain(sumDsl))
+        val later = explain(sumDsl.replace("\"SOURCES\":[0]", "\"SOURCES\":[0],\"utcTimestamp\":42"))
+        assertNull(PplMetric.drift("kb", "sum(bytes / 1024)", stored, later))
+        val retyped = explain(sumDsl.replace("\"SOURCES\":[0]", "\"SOURCES\":[1]"))
+        val msg = PplMetric.drift("kb", "sum(bytes / 1024)", stored, retyped)!!
+        assertTrue(msg, msg.contains("ppl metric [kb]") && msg.contains("sum(bytes / 1024)") && msg.contains("PUT the transform again"))
+    }
+
+    private fun pplSum(ppl: String, stamp: Long): AggregatorFactories.Builder = AggregatorFactories.builder().addAggregator(
+        AggregationBuilders.sum("kb").script(Script(ScriptType.INLINE, "opensearch_compounded_script", "s", mapOf("utcTimestamp" to stamp)))
+            .setMetadata(mapOf("ppl" to ppl)),
+    )
+
+    // An in-place PUT of what GET returned re-plans the metric; aggregations are immutable, so that must not look like an edit.
+    fun `test re-planning the same ppl text is not a modification of the aggregations, a different text is`() {
+        assertTrue(PplMetric.sameAggregations(pplSum("sum(a)", 1), pplSum("sum(a)", 2)))
+        assertFalse(PplMetric.sameAggregations(pplSum("sum(a)", 1), pplSum("sum(b)", 1)))
+        val plain = AggregatorFactories.builder().addAggregator(AggregationBuilders.sum("kb").field("a"))
+        assertTrue(PplMetric.sameAggregations(plain, plain))
+        assertFalse(PplMetric.sameAggregations(plain, pplSum("sum(a)", 1)))
     }
 
     private fun rejected(call: String, source: String = "logs"): String {
