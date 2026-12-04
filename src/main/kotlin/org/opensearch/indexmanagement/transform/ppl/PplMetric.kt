@@ -84,11 +84,12 @@ object PplMetric {
         "RAND", "RAND_INTEGER", "RANDOM", "UUID",
     )
 
-    // Aggregations whose transform value is one number. percentile/median etc. are not supported yet (SQL json_tree cannot serialize them).
-    private val AGGREGATIONS = setOf("sum", "avg", "min", "max", "count", "dc", "distinct_count")
+    // Aggregations whose transform value is one number. percentile/median need an SQL plugin whose json_tree explain can serialize them;
+    // on an older one the explain fails and the PUT is a 400.
+    private val AGGREGATIONS = setOf("sum", "avg", "min", "max", "count", "dc", "distinct_count", "percentile", "percentile_approx", "median")
 
     // Aggregation types the explain may push them down to; anything else is not stored.
-    private val LIFTED_TYPES = setOf("sum", "avg", "min", "max", "value_count", "cardinality")
+    private val LIFTED_TYPES = setOf("sum", "avg", "min", "max", "value_count", "cardinality", "percentiles")
     private val SOURCE_PATTERN = Regex("[a-z0-9_*][a-z0-9_.*-]*(,[a-z0-9_*][a-z0-9_.*-]*)*")
     private val CALL_HEAD = Regex("^\\s*([A-Za-z_]+)\\s*\\(")
     private val FORBIDDEN = setOf('|', ';', '`', '\n', '\r')

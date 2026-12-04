@@ -429,7 +429,10 @@ class TransformSearchService(
                 }
             }
 
-            is Percentiles -> {
+            is Percentiles -> if (aggregation.metadata?.containsKey("ppl") == true && aggregation.iterator().asSequence().count() == 1) {
+                // a ppl metric asks for one percent: store that number, like every other ppl metric (null for an empty group)
+                aggregation.iterator().next().value.takeIf { it.isFinite() }
+            } else {
                 val percentiles = mutableMapOf<String, Double>()
                 aggregation.forEach { percentile ->
                     percentiles[percentile.percent.toString()] = percentile.value

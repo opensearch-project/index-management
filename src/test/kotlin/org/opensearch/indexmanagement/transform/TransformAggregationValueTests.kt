@@ -11,6 +11,8 @@ import org.opensearch.search.aggregations.metrics.InternalAvg
 import org.opensearch.search.aggregations.metrics.InternalMax
 import org.opensearch.search.aggregations.metrics.InternalMin
 import org.opensearch.search.aggregations.metrics.InternalSum
+import org.opensearch.search.aggregations.metrics.InternalTDigestPercentiles
+import org.opensearch.search.aggregations.metrics.TDigestState
 import org.opensearch.search.aggregations.metrics.internalCardinalityOf
 import org.opensearch.test.OpenSearchTestCase
 
@@ -41,5 +43,28 @@ class TransformAggregationValueTests : OpenSearchTestCase() {
     fun `test cardinality is an allowed transform aggregation with a numeric value`() {
         assertTrue(Transform.supportedAggregations.contains("cardinality"))
         assertEquals(3.0, value(internalCardinalityOf("dc", 11L, 222222L, 33333333L)))
+    }
+
+    private fun percentiles(vararg percents: Double, meta: Map<String, Any>?): InternalTDigestPercentiles {
+        val state = TDigestState(100.0)
+        (1..100).forEach { state.add(it.toDouble()) }
+        return InternalTDigestPercentiles("p", percents, state, true, DocValueFormat.RAW, meta)
+    }
+
+    // a ppl metric asks for one percent: the value is that number, like every other ppl metric
+    fun `test a ppl percentile is one number`() {
+        val v = value(percentiles(95.0, meta = mapOf("ppl" to "percentile(x, 95)"))) as Double
+        assertEquals(95.0, v, 1.5)
+    }
+
+    fun `test a ppl percentile of an empty group is null`() {
+        val v = value(InternalTDigestPercentiles("p", doubleArrayOf(95.0), TDigestState(100.0), true, DocValueFormat.RAW, mapOf("ppl" to "percentile(x, 95)")))
+        assertNull(v)
+    }
+
+    // a plain transform percentiles keeps its {"percent": value} object
+    fun `test a plain percentiles aggregation is unchanged`() {
+        val v = value(percentiles(50.0, 95.0, meta = null)) as Map<*, *>
+        assertEquals(setOf("50.0", "95.0"), v.keys)
     }
 }

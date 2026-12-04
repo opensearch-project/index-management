@@ -194,7 +194,7 @@ class PplMetricTests : OpenSearchTestCase() {
     }
 
     fun `test aggregations whose result is not one number are rejected up front`() {
-        for (call in listOf("percentile(latency, 95)", "median(latency)", "stddev_pop(x)", "take(x, 1)", "values(x)", "earliest(x)")) {
+        for (call in listOf("stddev_pop(x)", "take(x, 1)", "values(x)", "earliest(x)")) {
             assertTrue(call, rejected(call).contains("supported aggregations"))
         }
     }
@@ -208,7 +208,7 @@ class PplMetricTests : OpenSearchTestCase() {
     fun `test ordinary calls and sources pass validation`() {
         for (call in listOf(
             "sum(bytes / 1024)", "avg(abs(x))", "max(length(uri))", "dc(lower(host))", "SUM(x)", "count()", "count(latency)",
-            "sum(if(status >= 500, 1, 0))", "count(eval(status >= 500))", "max(if(host = 'a)b', 1, 0))", "distinct_count(x)",
+            "sum(if(status >= 500, 1, 0))", "count(eval(status >= 500))", "max(if(host = 'a)b', 1, 0))", "distinct_count(x)", "percentile(x, 95)", "percentile(x, 50)", "median(x)", "percentile_approx(x, 99)",
         )) {
             PplMetric.validate("kb", "logs", call)
         }
@@ -217,9 +217,30 @@ class PplMetricTests : OpenSearchTestCase() {
 
     // M4: if the SQL plugin ever pushes an allowed call down to another aggregation type, it is not stored.
     fun `test a lifted aggregation of an unsupported type is rejected`() {
-        val pct = """{"size":0,"aggregations":{"m":{"percentiles":{"field":"x","percents":[95.0]}}}}"""
-        val e = expectThrows(IllegalArgumentException::class.java) { PplMetric.extractAggregation("kb", "max(x)", explain(pct)) }
-        assertTrue(e.message!!, e.message!!.contains("percentiles"))
+        val stats = """{"size":0,"aggregations":{"m":{"stats":{"field":"x"}}}}"""
+        val e = expectThrows(IllegalArgumentException::class.java) { PplMetric.extractAggregation("kb", "max(x)", explain(stats)) }
+        assertTrue(e.message!!, e.message!!.contains("stats"))
+    }
+
+    // percentile(x, 95) / median(x) push down as a percentiles aggregation with the keyed and tdigest defaults spelled out.
+    private val pctDsl = """{"size":0,"aggregations":{"m":{"percentiles":{"field":"x","percents":[95.0],"keyed":true,"tdigest":{"compression":100.0}}}}}"""
+
+    fun `test percentile is lifted as a percentiles aggregation that keeps its ppl text`() {
+        val agg = PplMetric.extractAggregation("p", "percentile(x, 95)", explain(pctDsl))
+        assertEquals(setOf("percentiles", "meta"), agg.keys)
+        assertEquals(mapOf("ppl" to "percentile(x, 95)"), agg["meta"])
+    }
+
+    // A transform with a percentiles ppl metric must parse, serialize and parse again unchanged (keyed, tdigest and all).
+    fun `test a stored percentiles aggregation survives the round trip`() {
+        val agg = PplMetric.extractAggregation("p", "percentile(x, 95)", explain(pctDsl))
+        val body = parseMap(randomTransform().toJsonString(XCONTENT_WITHOUT_TYPE)).toMutableMap()
+        body["aggregations"] = mapOf("p" to agg)
+        val registry = NamedXContentRegistry(SearchModule(Settings.EMPTY, emptyList()).namedXContents)
+        fun parser(json: String) = XContentType.JSON.xContent().createParser(registry, LoggingDeprecationHandler.INSTANCE, json).also { it.nextToken() }
+        val first = Transform.parse(parser(PplMetric.toJson(body)), "t", 1, 1)
+        val second = Transform.parse(parser(first.toJsonString(XCONTENT_WITHOUT_TYPE)), "t", 1, 1)
+        assertEquals(first, second)
     }
 
     fun `test nondeterministic functions are rejected`() {

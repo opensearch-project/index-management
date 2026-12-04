@@ -92,4 +92,14 @@ class PplMetricDriftTests : OpenSearchTestCase() {
         val msg = check(PlanningClient { throw IllegalArgumentException("Field [bytes] not found.") }, stored())!!
         assertEquals("ppl metric [kb]: [$call] can no longer be planned: Field [bytes] not found.", msg)
     }
+
+    // keyed and tdigest are spelled out by the explain; the transform's own parser may drop or add them. No false drift.
+    fun `test a percentiles metric is no drift`() {
+        val pct = """{"size":0,"aggregations":{"m":{"percentiles":{"field":"x","percents":[95.0],"keyed":true,"tdigest":{"compression":100.0}}}}}"""
+        val json = """{"calcite":{"logical":{"rels":[{"exprs":[]}]},"physical":{"rels":[{"sourceBuilder":$pct}]}}}"""
+        val body = PplMetric.toJson(
+            parseMap(randomTransform().toJsonString(XCONTENT_WITHOUT_TYPE)) + ("aggregations" to mapOf("p" to PplMetric.extractAggregation("p", "percentile(x, 95)", json))),
+        )
+        assertNull(check(PlanningClient { json }, Transform.parse(parser(body), "t", 1, 1)))
+    }
 }
