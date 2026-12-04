@@ -409,8 +409,8 @@ data class Rollup(
             // If the seqNo/primaryTerm are unassigned this job hasn't been created yet so we instantiate the startTime
             // TODO: Make startTime public in Job Scheduler so we can just directly check the value
             if (seqNo == SequenceNumbers.UNASSIGNED_SEQ_NO || primaryTerm == SequenceNumbers.UNASSIGNED_PRIMARY_TERM) {
-                if (schedule is IntervalSchedule) {
-                    schedule = IntervalSchedule(schedule.startTime ?: Instant.now(), schedule.interval, schedule.unit, schedule.delay ?: 0)
+                if (schedule is IntervalSchedule && schedule.delay == null) {
+                    schedule = IntervalSchedule(schedule.startTime ?: Instant.now(), schedule.interval, schedule.unit, 0)
                 }
             }
 
