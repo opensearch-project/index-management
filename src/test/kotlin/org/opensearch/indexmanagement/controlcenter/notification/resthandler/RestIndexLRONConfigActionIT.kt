@@ -14,14 +14,15 @@ import org.opensearch.client.ResponseException
 import org.opensearch.common.xcontent.XContentType
 import org.opensearch.core.rest.RestStatus
 import org.opensearch.indexmanagement.IndexManagementPlugin
+import org.opensearch.indexmanagement.common.model.notification.Channel
 import org.opensearch.indexmanagement.controlcenter.notification.getResourceURI
 import org.opensearch.indexmanagement.controlcenter.notification.model.LRONConfig
 import org.opensearch.indexmanagement.controlcenter.notification.nodeIdsInRestIT
 import org.opensearch.indexmanagement.controlcenter.notification.randomLRONCondition
 import org.opensearch.indexmanagement.controlcenter.notification.randomLRONConfig
+import org.opensearch.indexmanagement.controlcenter.notification.randomLRONTestChannels
 import org.opensearch.indexmanagement.controlcenter.notification.randomTaskId
 import org.opensearch.indexmanagement.controlcenter.notification.util.getDocID
-import org.opensearch.indexmanagement.indexstatemanagement.randomChannel
 import org.opensearch.indexmanagement.makeRequest
 import org.opensearch.indexmanagement.opensearchapi.convertToMap
 import org.opensearch.indexmanagement.util.DRY_RUN
@@ -59,6 +60,73 @@ class RestIndexLRONConfigActionIT : LRONConfigRestTestCase() {
         }
     }
 
+    fun `test creating LRONConfig with a channel that does not exist fails using POST`() {
+        val lronConfig =
+            randomLRONConfig(
+                // only an enabled config is checked
+                lronCondition = randomLRONCondition(success = true),
+                taskId = randomTaskId(nodeId = nodeIdsInRestIT.random()),
+                channels = listOf(Channel("missing-lron-channel")),
+            )
+        try {
+            createLRONConfig(lronConfig)
+            fail("Expected 400 BAD_REQUEST")
+        } catch (e: ResponseException) {
+            assertEquals("Unexpected status", RestStatus.BAD_REQUEST, e.response.restStatus())
+            assertTrue("The missing channel is not named: ${e.message}", e.message!!.contains("missing-lron-channel"))
+        }
+        // nothing was stored
+        try {
+            client().makeRequest("GET", getResourceURI(lronConfig.taskId, lronConfig.actionName))
+            fail("Expected 404 NOT_FOUND")
+        } catch (e: ResponseException) {
+            assertEquals("Unexpected status", RestStatus.NOT_FOUND, e.response.restStatus())
+        }
+    }
+
+    // Dashboards probes with a dry run and a made up channel whether the user may edit configs at all
+    fun `test a dryRun accepts a channel that does not exist`() {
+        val lronConfig =
+            randomLRONConfig(
+                taskId = randomTaskId(nodeId = nodeIdsInRestIT.random()),
+                channels = listOf(Channel("missing-lron-channel")),
+            )
+
+        val response = client().makeRequest("POST", IndexManagementPlugin.LRON_BASE_URI, mapOf(DRY_RUN to "true"), lronConfig.toHttpEntity())
+
+        assertEquals("Unexpected status", RestStatus.OK, response.restStatus())
+    }
+
+    fun `test creating a disabled LRONConfig with a channel that does not exist works`() {
+        val lronConfig =
+            randomLRONConfig(
+                lronCondition = randomLRONCondition(success = false, failure = false),
+                taskId = randomTaskId(nodeId = nodeIdsInRestIT.random()),
+                channels = listOf(Channel("missing-lron-channel")),
+            )
+
+        val response = createLRONConfig(lronConfig)
+
+        assertEquals("Unexpected status", RestStatus.OK, response.restStatus())
+    }
+
+    fun `test updating LRONConfig with a channel that does not exist fails using PUT`() {
+        // only an enabled config is checked
+        val lronConfig = randomLRONConfig(lronCondition = randomLRONCondition(success = true), taskId = randomTaskId(nodeId = nodeIdsInRestIT.random()))
+        createLRONConfig(lronConfig)
+        try {
+            client().makeRequest(
+                "PUT",
+                getResourceURI(lronConfig.taskId, lronConfig.actionName),
+                emptyMap(),
+                lronConfig.copy(channels = listOf(Channel("missing-lron-channel"))).toHttpEntity(),
+            )
+            fail("Expected 400 BAD_REQUEST")
+        } catch (e: ResponseException) {
+            assertEquals("Unexpected status", RestStatus.BAD_REQUEST, e.response.restStatus())
+        }
+    }
+
     fun `test creating LRONConfig twice fails using POST`() {
         try {
             val lronConfig = randomLRONConfig(taskId = randomTaskId(nodeId = nodeIdsInRestIT.random()))
@@ -79,7 +147,7 @@ class RestIndexLRONConfigActionIT : LRONConfigRestTestCase() {
                 lronCondition = randomLRONCondition(),
                 taskId = lronConfig.taskId,
                 actionName = lronConfig.actionName,
-                channels = List(10) { randomChannel() },
+                channels = randomLRONTestChannels(10),
                 user = null,
                 priority = null,
             )

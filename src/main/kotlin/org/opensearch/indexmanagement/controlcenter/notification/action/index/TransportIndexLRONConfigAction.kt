@@ -12,6 +12,7 @@ import org.opensearch.action.DocWriteRequest
 import org.opensearch.action.index.IndexRequest
 import org.opensearch.action.index.IndexResponse
 import org.opensearch.action.support.ActionFilters
+import org.opensearch.action.support.ContextPreservingActionListener
 import org.opensearch.action.support.HandledTransportAction
 import org.opensearch.action.support.WriteRequest
 import org.opensearch.action.support.clustermanager.AcknowledgedResponse
@@ -20,6 +21,8 @@ import org.opensearch.common.inject.Inject
 import org.opensearch.common.xcontent.XContentFactory
 import org.opensearch.commons.ConfigConstants
 import org.opensearch.commons.authuser.User
+import org.opensearch.commons.notifications.NotificationsPluginInterface
+import org.opensearch.commons.notifications.action.GetNotificationConfigRequest
 import org.opensearch.core.action.ActionListener
 import org.opensearch.core.rest.RestStatus
 import org.opensearch.core.xcontent.NamedXContentRegistry
@@ -94,7 +97,74 @@ constructor(
                 actionListener.onFailure(IllegalArgumentException("Illegal taskID. NodeID not exists."))
                 return
             }
-            putLRONConfig()
+            validateChannels(channelsToCheck(), emptyList())
+        }
+
+        /**
+         * The channels that have to exist. None are looked up for a dry run, which Dashboards uses to find out whether a user may edit
+         * configs at all (with a made up channel ID), nor for a config that is disabled: the notifications page sends the channels of
+         * the config again when an action is turned off, and a channel that was deleted since must not keep the user from doing that.
+         */
+        private fun channelsToCheck(): List<String> {
+            if (request.dryRun || !request.lronConfig.lronCondition.isEnabled()) return emptyList()
+            return request.lronConfig.channels?.map { it.id }?.distinct().orEmpty()
+        }
+
+        /**
+         * Checks that every channel of the config exists in the Notifications plugin, one after the other, and stores the config when
+         * they all do. Without the check a config with a wrong channel ID is stored, and the problem only shows up when a notification
+         * is sent.
+         */
+        private fun validateChannels(remaining: List<String>, missing: List<String>) {
+            if (remaining.isEmpty()) {
+                if (missing.isEmpty()) {
+                    putLRONConfig()
+                } else {
+                    actionListener.onFailure(IllegalArgumentException("Illegal channels. Channel IDs do not exist: $missing"))
+                }
+                return
+            }
+
+            val channelId = remaining.first()
+            channelExists(
+                channelId,
+                ActionListener.wrap(
+                    { exists -> validateChannels(remaining.drop(1), if (exists) missing else missing + channelId) },
+                    actionListener::onFailure,
+                ),
+            )
+        }
+
+        /**
+         * Looks the channel up the way [org.opensearch.indexmanagement.common.model.notification.Channel.sendNotification] resolves it
+         * when a notification is sent: from a stashed context with the user of the config set, so a config is accepted exactly when
+         * sending to its channels can find them. This also keeps the permissions ISM users need unchanged.
+         */
+        private fun channelExists(channelId: String, listener: ActionListener<Boolean>) {
+            val threadContext = client.threadPool().threadContext
+            // the callback of the lookup has to run in the context this started in, not in the one of the lookup
+            val restorableContext = threadContext.newRestorableContext(false)
+            threadContext.stashContext().use {
+                threadContext.putTransient(ConfigConstants.OPENSEARCH_SECURITY_USER_INFO_THREAD_CONTEXT, SecurityUtils.generateUserString(user))
+                NotificationsPluginInterface.getNotificationConfig(
+                    client,
+                    GetNotificationConfigRequest(setOf(channelId)),
+                    ContextPreservingActionListener(
+                        restorableContext,
+                        ActionListener.wrap(
+                            { response -> listener.onResponse(response.searchResult.objectList.any { it.configId == channelId }) },
+                            { e ->
+                                val cause = ExceptionsHelper.unwrapCause(e)
+                                if (cause is OpenSearchStatusException && cause.status() == RestStatus.NOT_FOUND) {
+                                    listener.onResponse(false)
+                                } else {
+                                    listener.onFailure(cause as? Exception ?: e)
+                                }
+                            },
+                        ),
+                    ),
+                )
+            }
         }
 
         private fun putLRONConfig() {
