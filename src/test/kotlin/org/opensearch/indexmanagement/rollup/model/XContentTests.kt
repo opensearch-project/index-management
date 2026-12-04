@@ -148,6 +148,25 @@ class XContentTests : OpenSearchTestCase() {
         assertEquals(startTime.plusMillis(delay), (parsedRollup.schedule as IntervalSchedule).startTime)
     }
 
+    fun `test parsing a new rollup without a schedule start time starts it now`() {
+        val rollup =
+            randomRollup().copy(
+                seqNo = SequenceNumbers.UNASSIGNED_SEQ_NO,
+                primaryTerm = SequenceNumbers.UNASSIGNED_PRIMARY_TERM,
+                continuous = false,
+                delay = null,
+                jobSchedule = IntervalSchedule(Instant.now(), 1, ChronoUnit.MINUTES),
+            )
+        val rollupString = rollup.toJsonString(XCONTENT_WITHOUT_TYPE).replace(Regex(""""start_time":\d+,?"""), "")
+        assertFalse("Test input still has a schedule start time", rollupString.contains("start_time"))
+        val before = Instant.now()
+        val parsedRollup = Rollup.parse(parser(rollupString), rollup.id, rollup.seqNo, rollup.primaryTerm)
+        val after = Instant.now()
+        val startTime = requireNotNull((parsedRollup.schedule as IntervalSchedule).startTime)
+        assertFalse(startTime.isBefore(before))
+        assertFalse(startTime.isAfter(after))
+    }
+
     fun `test rollup parsing with target index settings`() {
         val rollup = randomRollup().copy(delay = randomLongBetween(0, 60000000), targetIndexSettings = randomSettings())
         val rollupString = rollup.toJsonString(XCONTENT_WITHOUT_TYPE)
