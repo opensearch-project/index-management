@@ -411,8 +411,7 @@ def _numNodes = findProperty('numNodes') as Integer ?: 1
 testClusters.integTest {
     plugin(project.tasks.bundlePlugin.archiveFile)
     testDistribution = "ARCHIVE"
-    // https://bugs.openjdk.org/browse/JDK-8394781
-    if (BuildParams.runtimeJavaVersion >= JavaVersion.VERSION_23) {
+    if (BuildParams.runtimeJavaVersion >= JavaVersion.VERSION_22) {
         jvmArgs("-XX:+UnlockDiagnosticVMOptions", "-XX:-ReduceAllocationMerges")
     }
     // Cluster shrink exception thrown if we try to set numberOfNodes to 1, so only apply if > 1
