@@ -13,6 +13,7 @@ import org.opensearch.common.xcontent.XContentType
 import org.opensearch.core.action.ActionListener
 import org.opensearch.core.action.ActionResponse
 import org.opensearch.core.common.bytes.BytesArray
+import org.opensearch.core.rest.RestStatus
 import org.opensearch.core.xcontent.NamedXContentRegistry
 import org.opensearch.rest.RestRequest
 import org.opensearch.test.OpenSearchTestCase
@@ -36,20 +37,31 @@ class RestIndexTransformActionTests : OpenSearchTestCase() {
         }
     }
 
-    private fun put(json: String, client: NodeClient) {
+    private fun put(json: String, client: NodeClient): FakeRestChannel {
         val request = FakeRestRequest.Builder(NamedXContentRegistry.EMPTY)
             .withMethod(RestRequest.Method.PUT)
             .withPath("/_plugins/_transform/t1")
             .withParams(mapOf("transformID" to "t1"))
             .withContent(BytesArray(json), XContentType.JSON)
             .build()
-        handler.handleRequest(request, FakeRestChannel(request, true, 1), client)
+        val channel = FakeRestChannel(request, true, 1)
+        handler.handleRequest(request, channel, client)
+        return channel
     }
 
     // Without a ppl metric the body must be parsed exactly as before: a bad body fails in prepareRequest, not inside the channel consumer.
     fun `test a body without a ppl metric that does not parse fails before the request is dispatched`() {
         val client = RecordingClient()
         expectThrows(Exception::class.java) { put("""{"transform":{"description":"no required fields"}}""", client) }
+        assertEquals(0, client.executed)
+    }
+
+    // A ppl metric that could splice another command into the explain query is refused before the SQL plugin is called.
+    fun `test an injected ppl metric is a 400 and never reaches the SQL plugin`() {
+        val client = RecordingClient()
+        val body = """{"transform":{"source_index":"logs","aggregations":{"kb":{"ppl":"sum(bytes) | where bytes > 5"}}}}"""
+        val channel = put(body, client)
+        assertEquals(RestStatus.BAD_REQUEST, channel.capturedResponse().status())
         assertEquals(0, client.executed)
     }
 }

@@ -126,6 +126,68 @@ class PplMetricTests : OpenSearchTestCase() {
         assertEquals(first, second)
     }
 
+    private fun rejected(call: String, source: String = "logs"): String {
+        val e = expectThrows(Exception::class.java) { PplMetric.validate("kb", source, call) }
+        assertEquals(e.message, RestStatus.BAD_REQUEST, ExceptionsHelper.status(e))
+        return e.message!!
+    }
+
+    // The metric is spliced into `source=<index> | stats <call> as m`: anything that could add a command or a second clause is a 400.
+    fun `test a call that is not exactly one aggregation call is rejected`() {
+        for (call in listOf(
+            "sum(bytes) | where bytes > 5", "sum(bytes)\n| stats count()", "sum(bytes)\r", "sum(bytes); delete", "sum(`bytes`)",
+            "sum(bytes) as q", "max(if(host = 'a|b', 1, 0))", "sum(a) / count()", "round(avg(x), 2)", "bytes", "sum(bytes", "sum(bytes))", "(sum(bytes))", "",
+        )) {
+            rejected(call)
+        }
+    }
+
+    // SECURITY.md F1: these reached the SQL plugin and came back as 500s.
+    fun `test malformed calls that used to be 500s are 400s`() {
+        rejected("sum()")
+        rejected("sum(\u00e9\u4e2d\u6587)")
+        rejected("sum(bytes) | stats count()")
+        rejected("sum(" + "(".repeat(5000) + "bytes" + ")".repeat(5000) + ")")
+    }
+
+    fun `test aggregations whose result is not one number are rejected up front`() {
+        for (call in listOf("percentile(latency, 95)", "median(latency)", "stddev_pop(x)", "take(x, 1)", "values(x)", "earliest(x)")) {
+            assertTrue(call, rejected(call).contains("supported aggregations"))
+        }
+    }
+
+    fun `test a source that is not a plain index pattern is rejected`() {
+        for (source in listOf("logs | where a > 1", "logs\nsecret", "logs;x", "`logs`", "logs secret", "logs,", "")) {
+            rejected("sum(bytes)", source)
+        }
+    }
+
+    fun `test ordinary calls and sources pass validation`() {
+        for (call in listOf(
+            "sum(bytes / 1024)", "avg(abs(x))", "max(length(uri))", "dc(lower(host))", "SUM(x)", "count()", "count(latency)",
+            "sum(if(status >= 500, 1, 0))", "count(eval(status >= 500))", "max(if(host = 'a)b', 1, 0))", "distinct_count(x)",
+        )) {
+            PplMetric.validate("kb", "logs", call)
+        }
+        for (source in listOf("logs", "logs-2026.12.*", "logs*,metrics", "my_index")) PplMetric.validate("kb", source, "sum(x)")
+    }
+
+    // M4: if the SQL plugin ever pushes an allowed call down to another aggregation type, it is not stored.
+    fun `test a lifted aggregation of an unsupported type is rejected`() {
+        val pct = """{"size":0,"aggregations":{"m":{"percentiles":{"field":"x","percents":[95.0]}}}}"""
+        val e = expectThrows(IllegalArgumentException::class.java) { PplMetric.extractAggregation("kb", "max(x)", explain(pct)) }
+        assertTrue(e.message!!, e.message!!.contains("percentiles"))
+    }
+
+    fun `test nondeterministic functions are rejected`() {
+        for (f in listOf("RAND", "RAND_INTEGER", "UUID")) {
+            val e = expectThrows(IllegalArgumentException::class.java) {
+                PplMetric.extractAggregation("t", "max(x)", explain(sumDsl, listOf(op("PLUS", "[${op(f)}]"))))
+            }
+            assertTrue(e.message!!, e.message!!.contains("[$f]") && e.message!!.contains("frozen"))
+        }
+    }
+
     private fun parseMap(json: String): Map<String, Any?> = XContentType.JSON.xContent()
         .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, json).use { it.map() }
 }

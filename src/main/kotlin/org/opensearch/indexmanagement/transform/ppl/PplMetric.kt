@@ -73,7 +73,20 @@ object PplMetric {
     private val CLOCK_FUNCTIONS = setOf(
         "NOW", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "SYSDATE",
         "UTC_TIMESTAMP", "UTC_DATE", "UTC_TIME", "CURDATE", "CURTIME",
+        // not the clock, but just as nondeterministic: the stored script would not give what the user asked for
+        "RAND", "RAND_INTEGER", "RANDOM", "UUID",
     )
+
+    // Aggregations whose transform value is one number. percentile/median etc. are not supported yet (SQL json_tree cannot serialize them).
+    private val AGGREGATIONS = setOf("sum", "avg", "min", "max", "count", "dc", "distinct_count")
+
+    // Aggregation types the explain may push them down to; anything else is not stored.
+    private val LIFTED_TYPES = setOf("sum", "avg", "min", "max", "value_count", "cardinality")
+    private val SOURCE_PATTERN = Regex("[a-z0-9_*][a-z0-9_.*-]*(,[a-z0-9_*][a-z0-9_.*-]*)*")
+    private val CALL_HEAD = Regex("^\\s*([A-Za-z_]+)\\s*\\(")
+    private val FORBIDDEN = setOf('|', ';', '`', '\n', '\r')
+    private const val MAX_DEPTH = 32
+    private const val ASCII_MAX = 127
     private val CLIENT_ERRORS = setOf("SyntaxCheckException", "SemanticCheckException", "ExpressionEvaluationException", "CalciteUnsupportedException")
 
     @Suppress("UNCHECKED_CAST")
@@ -96,6 +109,11 @@ object PplMetric {
             val name = pending[i].key
             val call = (pending[i].value as Map<String, Any?>)["ppl"] as? String
                 ?: return done.onFailure(IllegalArgumentException("ppl metric [$name] must be a string"))
+            try {
+                validate(name, source, call)
+            } catch (e: OpenSearchStatusException) {
+                return done.onFailure(e)
+            }
             val listener = object : ActionListener<ActionResponse> {
                 override fun onResponse(response: ActionResponse) {
                     try {
@@ -115,6 +133,43 @@ object PplMetric {
             }
         }
         next(0)
+    }
+
+    /**
+     * The call and source are spliced into `source=<source> | stats <call> as m`, so both are checked before anything is planned:
+     * the source must be a plain index pattern, and the call exactly one supported aggregation call with nothing after it.
+     * `|`, `;`, backticks, line breaks and non-ASCII are refused anywhere, even in a quoted string; parentheses in quotes are skipped.
+     */
+    @Suppress("ThrowsCount", "CyclomaticComplexMethod", "NestedBlockDepth")
+    fun validate(name: String, source: String, call: String) {
+        fun bad(why: String): Nothing = throw OpenSearchStatusException("ppl metric [$name]: $why", RestStatus.BAD_REQUEST)
+        if (!SOURCE_PATTERN.matches(source)) bad("source_index [$source] must be a plain index pattern for a ppl metric")
+        call.firstOrNull { it in FORBIDDEN || it.code > ASCII_MAX }?.let { bad("[$it] is not allowed in a ppl metric") }
+        val head = CALL_HEAD.find(call) ?: bad("[$call] must be one aggregation call, like sum(bytes / 1024)")
+        val fn = head.groupValues[1].lowercase()
+        if (fn !in AGGREGATIONS) bad("[$fn] is not supported; supported aggregations: ${AGGREGATIONS.joinToString()}")
+        var depth = 0
+        var quote: Char? = null
+        var i = head.range.last // the opening parenthesis
+        while (i < call.length) {
+            val c = call[i]
+            if (quote != null) {
+                if (c == '\\') {
+                    i++
+                } else if (c == quote) {
+                    quote = null
+                }
+            } else {
+                when {
+                    c == '\'' || c == '"' -> quote = c
+                    c == '(' -> if (++depth > MAX_DEPTH) bad("[$fn(...)] is nested deeper than $MAX_DEPTH")
+                    c == ')' -> if (--depth == 0 && call.substring(i + 1).isNotBlank()) bad("[$call] must be one aggregation call with nothing after it")
+                }
+            }
+            i++
+        }
+        if (depth != 0 || quote != null) bad("[$call] has unbalanced parentheses or quotes")
+        if (fn != "count" && call.substring(head.range.last + 1).trimEnd().removeSuffix(")").isBlank()) bad("[$fn()] needs an argument")
     }
 
     // Errors of the explain call that are the caller's to fix get a 4xx instead of the 500 the transport layer would give.
@@ -145,15 +200,16 @@ object PplMetric {
         }
     }
 
+    // shortcut: a denylist, not an allowlist of safe scalars: PPL has hundreds of row functions and the PR promises all of them.
     internal fun rejectClockFunctions(name: String, call: String, logical: Any?) {
-        // shortcut: a denylist of the functions that read the clock; a new one added to PPL slips through until listed here
+        // shortcut: a denylist of the functions that read the clock or are random; a new one added to PPL slips through until listed here
         fun walk(n: Any?) {
             when (n) {
                 is Map<*, *> -> {
                     val fn = (n["op"] as? Map<*, *>)?.get("name") as? String
                     val noArgs = (n["operands"] as? List<*>)?.isEmpty() == true
                     require(fn !in CLOCK_FUNCTIONS && !(fn == "UNIX_TIMESTAMP" && noArgs)) {
-                        "ppl metric [$name]: [$call] reads the clock ([$fn]); the value would be frozen when the transform is created"
+                        "ppl metric [$name]: [$call] reads the clock or is random ([$fn]); the value would be frozen when the transform is created"
                     }
                     n.values.forEach(::walk)
                 }
@@ -182,7 +238,11 @@ object PplMetric {
         require(aggs != null && aggs.size == 1 && aggs.containsKey(ALIAS)) {
             "ppl metric [$name]: [$call] must be one aggregate that pushes down to a single aggregation (count() is _doc_count)"
         }
-        return aggs[ALIAS] as Map<String, Any?>
+        val agg = aggs[ALIAS] as Map<String, Any?>
+        require(agg.keys.size == 1 && agg.keys.first() in LIFTED_TYPES) {
+            "ppl metric [$name]: [$call] pushes down to ${agg.keys}, which a transform cannot store; supported: ${LIFTED_TYPES.joinToString()}"
+        }
+        return agg
     }
 
     private fun parse(json: String): Map<String, Any?> = XContentType.JSON.xContent()
