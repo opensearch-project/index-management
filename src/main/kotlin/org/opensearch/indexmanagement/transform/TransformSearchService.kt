@@ -411,7 +411,7 @@ class TransformSearchService(
             return BucketSearchResult(modifiedBuckets, aggs.afterKey(), searchResponse.took.millis)
         }
 
-        private fun getAggregationValue(aggregation: Aggregation, targetIndexDateFieldMappings: Map<String, Any>): Any = when (aggregation) {
+        internal fun getAggregationValue(aggregation: Aggregation, targetIndexDateFieldMappings: Map<String, Any>): Any? = when (aggregation) {
             is InternalSum, is InternalMin, is InternalMax, is InternalAvg, is InternalValueCount -> {
                 val agg = aggregation as NumericMetricsAggregation.SingleValue
                 /*
@@ -420,9 +420,10 @@ class TransformSearchService(
                  * That's why the exponential value is transformed to long: agg.value().toLong()
                  */
                 if (aggregation is InternalValueCount || aggregation is InternalSum || !targetIndexDateFieldMappings.containsKey(agg.name)) {
-                    agg.value()
+                    // a group with no value for the field gives avg NaN, max -Infinity, min Infinity: null, as PPL does
+                    agg.value().takeIf { it.isFinite() }
                 } else {
-                    agg.value().toLong()
+                    agg.value().takeIf { it.isFinite() }?.toLong()
                 }
             }
 
