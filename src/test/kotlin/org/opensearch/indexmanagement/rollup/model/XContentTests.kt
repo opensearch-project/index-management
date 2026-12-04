@@ -8,6 +8,7 @@ package org.opensearch.indexmanagement.rollup.model
 import org.opensearch.common.xcontent.LoggingDeprecationHandler
 import org.opensearch.common.xcontent.XContentType
 import org.opensearch.core.xcontent.XContentParser
+import org.opensearch.index.seqno.SequenceNumbers
 import org.opensearch.indexmanagement.common.model.dimension.Dimension
 import org.opensearch.indexmanagement.indexstatemanagement.util.XCONTENT_WITHOUT_TYPE
 import org.opensearch.indexmanagement.opensearchapi.parseWithType
@@ -26,7 +27,10 @@ import org.opensearch.indexmanagement.rollup.randomSum
 import org.opensearch.indexmanagement.rollup.randomTerms
 import org.opensearch.indexmanagement.rollup.randomValueCount
 import org.opensearch.indexmanagement.rollup.toJsonString
+import org.opensearch.jobscheduler.spi.schedule.IntervalSchedule
 import org.opensearch.test.OpenSearchTestCase
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import kotlin.test.assertFailsWith
 
 class XContentTests : OpenSearchTestCase() {
@@ -127,6 +131,21 @@ class XContentTests : OpenSearchTestCase() {
         val parsedRollup = Rollup.parse(parser(rollupString), rollup.id, rollup.seqNo, rollup.primaryTerm)
         // roles are deprecated and not populated in toXContent and parsed as part of parse
         assertEquals("Round tripping Rollup without type doesn't work", rollup.copy(roles = listOf()), parsedRollup)
+    }
+
+    fun `test parsing a new continuous rollup applies the delay to the start time once`() {
+        val startTime = Instant.now().truncatedTo(ChronoUnit.MILLIS)
+        val delay = randomLongBetween(1, 60000000)
+        val rollup =
+            randomRollup().copy(
+                seqNo = SequenceNumbers.UNASSIGNED_SEQ_NO,
+                primaryTerm = SequenceNumbers.UNASSIGNED_PRIMARY_TERM,
+                continuous = true,
+                delay = delay,
+                jobSchedule = IntervalSchedule(startTime, 1, ChronoUnit.MINUTES),
+            )
+        val parsedRollup = Rollup.parse(parser(rollup.toJsonString(XCONTENT_WITHOUT_TYPE)), rollup.id, rollup.seqNo, rollup.primaryTerm)
+        assertEquals(startTime.plusMillis(delay), (parsedRollup.schedule as IntervalSchedule).startTime)
     }
 
     fun `test rollup parsing with target index settings`() {
