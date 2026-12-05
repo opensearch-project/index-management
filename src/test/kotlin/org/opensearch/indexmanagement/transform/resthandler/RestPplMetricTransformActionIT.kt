@@ -65,7 +65,7 @@ class RestPplMetricTransformActionIT : TransformRestTestCase() {
 
     fun `test an unsupported aggregation call is a 400 naming the supported ones`() {
         createSource()
-        assertBadRequest("ppl-pct", body("""{"kb":{"ppl":"percentile(bytes, 95)"}}"""), "supported aggregations")
+        assertBadRequest("ppl-stddev", body("""{"kb":{"ppl":"stddev_pop(bytes)"}}"""), "supported aggregations")
     }
 
     fun `test a ppl metric next to a plain aggregation in one entry is a 400`() {
