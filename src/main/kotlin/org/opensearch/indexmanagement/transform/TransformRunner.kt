@@ -28,6 +28,7 @@ import org.opensearch.indexmanagement.transform.model.ContinuousTransformStats
 import org.opensearch.indexmanagement.transform.model.Transform
 import org.opensearch.indexmanagement.transform.model.TransformMetadata
 import org.opensearch.indexmanagement.transform.model.initializeShardsToSearch
+import org.opensearch.indexmanagement.transform.ppl.PplMetric
 import org.opensearch.indexmanagement.transform.util.TransformContext
 import org.opensearch.indexmanagement.transform.util.TransformLockManager
 import org.opensearch.jobscheduler.spi.JobExecutionContext
@@ -105,6 +106,8 @@ object TransformRunner :
         var newGlobalCheckpointTime: Instant? = null
         var currentMetadata = metadata
 
+        // the ppl metrics are planned again once per run, not once per page
+        var checkPplDrift = true
         val transformProcessedBucketLog = TransformProcessedBucketLog()
         var bucketsToTransform = BucketsToTransform(HashSet(), metadata)
 
@@ -130,7 +133,8 @@ object TransformRunner :
                     }
 
                     else -> {
-                        val validatedMetadata = validateTransform(transform, currentMetadata)
+                        val validatedMetadata = validateTransform(transform, currentMetadata, checkPplDrift)
+                        checkPplDrift = false
                         if (validatedMetadata.status == TransformMetadata.Status.FAILED) {
                             currentMetadata = validatedMetadata
                             return
@@ -261,13 +265,18 @@ object TransformRunner :
         return currentBucketsToTransform
     }
 
-    private suspend fun validateTransform(transform: Transform, transformMetadata: TransformMetadata): TransformMetadata {
+    private suspend fun validateTransform(transform: Transform, transformMetadata: TransformMetadata, checkPplDrift: Boolean): TransformMetadata {
         val validationResult =
             withTransformSecurityContext(transform) {
                 transformValidator.validate(transform)
             }
-        return if (!validationResult.isValid) {
-            val failureMessage = "Failed validation - ${validationResult.issues}"
+        val pplDrift = if (validationResult.isValid && checkPplDrift) {
+            withTransformSecurityContext(transform) { PplMetric.checkDrift(client, xContentRegistry, transform) }
+        } else {
+            null
+        }
+        return if (!validationResult.isValid || pplDrift != null) {
+            val failureMessage = pplDrift ?: "Failed validation - ${validationResult.issues}"
             val failureMetadata = transformMetadata.copy(status = TransformMetadata.Status.FAILED, failureReason = failureMessage)
             transformMetadataService.writeMetadata(failureMetadata, true)
         } else {

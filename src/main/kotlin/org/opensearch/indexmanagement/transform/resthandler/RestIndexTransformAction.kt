@@ -6,6 +6,9 @@
 package org.opensearch.indexmanagement.transform.resthandler
 
 import org.opensearch.action.support.WriteRequest
+import org.opensearch.common.xcontent.LoggingDeprecationHandler
+import org.opensearch.common.xcontent.XContentType
+import org.opensearch.core.action.ActionListener
 import org.opensearch.core.rest.RestStatus
 import org.opensearch.core.xcontent.ToXContent
 import org.opensearch.index.seqno.SequenceNumbers
@@ -15,6 +18,7 @@ import org.opensearch.indexmanagement.transform.action.index.IndexTransformActio
 import org.opensearch.indexmanagement.transform.action.index.IndexTransformRequest
 import org.opensearch.indexmanagement.transform.action.index.IndexTransformResponse
 import org.opensearch.indexmanagement.transform.model.Transform
+import org.opensearch.indexmanagement.transform.ppl.PplMetric
 import org.opensearch.indexmanagement.util.IF_PRIMARY_TERM
 import org.opensearch.indexmanagement.util.IF_SEQ_NO
 import org.opensearch.indexmanagement.util.NO_ID
@@ -49,19 +53,45 @@ class RestIndexTransformAction : BaseRestHandler() {
 
         val seqNo = request.paramAsLong(IF_SEQ_NO, SequenceNumbers.UNASSIGNED_SEQ_NO)
         val primaryTerm = request.paramAsLong(IF_PRIMARY_TERM, SequenceNumbers.UNASSIGNED_PRIMARY_TERM)
-        val xcp = request.contentParser()
-        val transform =
-            xcp.parseWithType(id = id, seqNo = seqNo, primaryTerm = primaryTerm, parse = Transform.Companion::parse)
-                .copy(updatedAt = Instant.now())
         val refreshPolicy =
             if (request.hasParam(REFRESH)) {
                 WriteRequest.RefreshPolicy.parse(request.param(REFRESH))
             } else {
                 WriteRequest.RefreshPolicy.IMMEDIATE
             }
-        val indexTransformRequest = IndexTransformRequest(transform, refreshPolicy)
+        val body = request.contentParser().map()
+        if (!PplMetric.hasPplMetric(body)) {
+            // no ppl metric: parse the original bytes exactly as before, so errors and their positions are unchanged
+            val transform =
+                request.contentParser().parseWithType(id = id, seqNo = seqNo, primaryTerm = primaryTerm, parse = Transform.Companion::parse)
+                    .copy(updatedAt = Instant.now())
+            val indexTransformRequest = IndexTransformRequest(transform, refreshPolicy)
+            return RestChannelConsumer { channel ->
+                client.execute(IndexTransformAction.INSTANCE, indexTransformRequest, indexTransformResponse(channel))
+            }
+        }
+        // resolve `"ppl"` metrics into plain aggregation DSL (async, through the SQL plugin), then parse the resolved body
+        val registry = request.xContentRegistry
         return RestChannelConsumer { channel ->
-            client.execute(IndexTransformAction.INSTANCE, indexTransformRequest, indexTransformResponse(channel))
+            PplMetric.resolve(
+                client, body,
+                object : ActionListener<Map<String, Any?>> {
+                    override fun onResponse(resolved: Map<String, Any?>) {
+                        try {
+                            val xcp = XContentType.JSON.xContent()
+                                .createParser(registry, LoggingDeprecationHandler.INSTANCE, PplMetric.toJson(resolved))
+                            val transform =
+                                xcp.parseWithType(id = id, seqNo = seqNo, primaryTerm = primaryTerm, parse = Transform.Companion::parse)
+                                    .copy(updatedAt = Instant.now())
+                            client.execute(IndexTransformAction.INSTANCE, IndexTransformRequest(transform, refreshPolicy), indexTransformResponse(channel))
+                        } catch (e: Exception) {
+                            onFailure(e)
+                        }
+                    }
+
+                    override fun onFailure(e: Exception) = channel.sendResponse(BytesRestResponse(channel, e))
+                },
+            )
         }
     }
 
