@@ -7,10 +7,12 @@ package org.opensearch.indexmanagement.transform.ppl
 
 import org.opensearch.ExceptionsHelper
 import org.opensearch.OpenSearchSecurityException
+import org.opensearch.common.io.stream.BytesStreamOutput
 import org.opensearch.common.settings.Settings
 import org.opensearch.common.xcontent.LoggingDeprecationHandler
 import org.opensearch.common.xcontent.XContentType
 import org.opensearch.core.rest.RestStatus
+import org.opensearch.core.tasks.TaskId
 import org.opensearch.core.xcontent.NamedXContentRegistry
 import org.opensearch.indexmanagement.indexstatemanagement.util.XCONTENT_WITHOUT_TYPE
 import org.opensearch.indexmanagement.transform.model.Transform
@@ -254,4 +256,25 @@ class PplMetricTests : OpenSearchTestCase() {
 
     private fun parseMap(json: String): Map<String, Any?> = XContentType.JSON.xContent()
         .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, json).use { it.map() }
+
+    // The SQL plugin reads these fields by position (TransportPPLQueryRequest); the order and types are the contract.
+    fun `test the request is written in the wire order of the SQL plugin request`() {
+        val out = BytesStreamOutput()
+        PplRequest("source=t | stats sum(x) as m").writeTo(out)
+        val sin = out.bytes().streamInput()
+        TaskId.readFromStream(sin) // ActionRequest: parent task id
+        assertEquals("source=t | stats sum(x) as m", sin.readOptionalString())
+        assertEquals("json_tree", sin.readOptionalString())
+        assertEquals("standard", sin.readOptionalString())
+        assertNull(sin.readOptionalString())
+        assertEquals("/_plugins/_ppl/_explain", sin.readOptionalString())
+        assertTrue(sin.readBoolean()) // sanitize
+        assertEquals(PplRequest.Style.COMPACT, sin.readEnum(PplRequest.Style::class.java))
+        assertFalse(sin.readBoolean()) // profile
+        assertFalse(sin.readBoolean()) // analyze
+        assertNull(sin.readOptionalString())
+        assertNull(sin.readOptionalLong())
+        assertNull(sin.readOptionalLong())
+        assertEquals(0, sin.available())
+    }
 }
