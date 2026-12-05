@@ -20,16 +20,25 @@ class TransformAggregationValueTests : OpenSearchTestCase() {
     private fun value(agg: org.opensearch.search.aggregations.Aggregation, dateFields: Map<String, Any> = emptyMap()) =
         TransformSearchService.getAggregationValue(agg, dateFields)
 
-    // A group with no value for the field: avg is 0/0, max is -Infinity, min is +Infinity. Written as the strings
-    // "NaN" / "-Infinity" into a float field today; null is what PPL returns for the same group.
-    fun `test an all-null group has null avg min and max`() {
-        assertNull(value(InternalAvg("a", 0.0, 0L, DocValueFormat.RAW, emptyMap())))
-        assertNull(value(InternalMax("m", Double.NEGATIVE_INFINITY, DocValueFormat.RAW, emptyMap())))
-        assertNull(value(InternalMin("m", Double.POSITIVE_INFINITY, DocValueFormat.RAW, emptyMap())))
+    private val ppl = mapOf<String, Any>("ppl" to "x")
+
+    // A group with no value for the field: avg is 0/0, max is -Infinity, min is +Infinity. A ppl metric writes null, as PPL does.
+    fun `test an all-null group of a ppl metric has null avg min and max`() {
+        assertNull(value(InternalAvg("a", 0.0, 0L, DocValueFormat.RAW, ppl)))
+        assertNull(value(InternalMax("m", Double.NEGATIVE_INFINITY, DocValueFormat.RAW, ppl)))
+        assertNull(value(InternalMin("m", Double.POSITIVE_INFINITY, DocValueFormat.RAW, ppl)))
     }
 
-    fun `test an all-null group on a date target field is null, not epoch 0`() {
-        assertNull(value(InternalMax("d", Double.NEGATIVE_INFINITY, DocValueFormat.RAW, emptyMap()), mapOf("d" to "x")))
+    fun `test an all-null group on a date target field is null for a ppl metric, not epoch 0`() {
+        assertNull(value(InternalMax("d", Double.NEGATIVE_INFINITY, DocValueFormat.RAW, ppl), mapOf("d" to "x")))
+    }
+
+    // Plain transforms keep what they always wrote.
+    fun `test an all-null group of a plain transform is unchanged`() {
+        assertTrue((value(InternalAvg("a", 0.0, 0L, DocValueFormat.RAW, emptyMap())) as Double).isNaN())
+        assertEquals(Double.NEGATIVE_INFINITY, value(InternalMax("m", Double.NEGATIVE_INFINITY, DocValueFormat.RAW, emptyMap())))
+        assertEquals(Double.POSITIVE_INFINITY, value(InternalMin("m", Double.POSITIVE_INFINITY, DocValueFormat.RAW, emptyMap())))
+        assertEquals(Long.MIN_VALUE, value(InternalMax("d", Double.NEGATIVE_INFINITY, DocValueFormat.RAW, emptyMap()), mapOf("d" to "x")))
     }
 
     fun `test normal values are unchanged`() {

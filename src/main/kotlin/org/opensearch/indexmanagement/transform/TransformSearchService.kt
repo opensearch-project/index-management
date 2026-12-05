@@ -414,6 +414,7 @@ class TransformSearchService(
 
         internal fun getAggregationValue(aggregation: Aggregation, targetIndexDateFieldMappings: Map<String, Any>): Any? = when (aggregation) {
             is InternalSum, is InternalMin, is InternalMax, is InternalAvg, is InternalValueCount, is InternalCardinality -> {
+                val isPpl = aggregation.metadata?.containsKey("ppl") == true
                 val agg = aggregation as NumericMetricsAggregation.SingleValue
                 /*
                  * When date filed is used in transform aggregation (min, max avg), the value of the field is in exponential format
@@ -421,11 +422,13 @@ class TransformSearchService(
                  * That's why the exponential value is transformed to long: agg.value().toLong()
                  */
                 val isCount = aggregation is InternalValueCount || aggregation is InternalCardinality || aggregation is InternalSum
+                // a group with no value for the field gives avg NaN, max -Infinity, min Infinity: a ppl metric writes null, as PPL does.
+                // Other transforms keep writing what they always did.
+                val value = agg.value().takeIf { !isPpl || it.isFinite() }
                 if (isCount || !targetIndexDateFieldMappings.containsKey(agg.name)) {
-                    // a group with no value for the field gives avg NaN, max -Infinity, min Infinity: null, as PPL does
-                    agg.value().takeIf { it.isFinite() }
+                    value
                 } else {
-                    agg.value().takeIf { it.isFinite() }?.toLong()
+                    value?.toLong()
                 }
             }
 
