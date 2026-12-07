@@ -192,6 +192,7 @@ constructor(
                     ),
                 )
                 .routing(transform.id)
+                .retryOnConflict(3)
         client.update(
             updateRequest,
             object : ActionListener<UpdateResponse> {

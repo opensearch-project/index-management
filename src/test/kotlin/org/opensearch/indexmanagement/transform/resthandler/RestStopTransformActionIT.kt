@@ -5,8 +5,11 @@
 
 package org.opensearch.indexmanagement.transform.resthandler
 
+import org.apache.hc.core5.http.ContentType
+import org.apache.hc.core5.http.io.entity.StringEntity
 import org.opensearch.client.ResponseException
 import org.opensearch.core.rest.RestStatus
+import org.opensearch.indexmanagement.IndexManagementPlugin.Companion.INDEX_MANAGEMENT_INDEX
 import org.opensearch.indexmanagement.IndexManagementPlugin.Companion.TRANSFORM_BASE_URI
 import org.opensearch.indexmanagement.common.model.dimension.DateHistogram
 import org.opensearch.indexmanagement.common.model.dimension.Terms
@@ -21,6 +24,7 @@ import org.opensearch.search.aggregations.AggregatorFactories
 import org.opensearch.test.junit.annotations.TestLogging
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 @TestLogging(value = "level:DEBUG", reason = "Debugging tests")
 @Suppress("UNCHECKED_CAST")
@@ -189,6 +193,57 @@ class RestStopTransformActionIT : TransformRestTestCase() {
             fail("Expected 400 Method NOT_FOUND response")
         } catch (e: ResponseException) {
             assertEquals("Unexpected status", RestStatus.NOT_FOUND, e.response.restStatus())
+        }
+    }
+
+    @Throws(Exception::class)
+    fun `test stopping a transform while its metadata is written concurrently`() {
+        val transform =
+            createTransform(
+                randomTransform()
+                    .copy(
+                        jobSchedule = IntervalSchedule(Instant.now(), 1, ChronoUnit.MINUTES),
+                        enabled = true,
+                        enabledAt = Instant.now(),
+                        metadataId = null,
+                        continuous = false,
+                    ),
+            )
+        updateTransformStartTime(transform)
+        val metadataId =
+            waitFor {
+                val updatedTransform = getTransform(transform.id)
+                assertEquals(TransformMetadata.Status.FINISHED, getTransformMetadata(updatedTransform.metadataId!!).status)
+                assertFalse(updatedTransform.enabled)
+                updatedTransform.metadataId!!
+            }
+
+        val writing = AtomicBoolean(true)
+        val writer =
+            Thread {
+                while (writing.get()) {
+                    try {
+                        adminClient().makeRequest(
+                            "POST", "$INDEX_MANAGEMENT_INDEX/_update/$metadataId?routing=${transform.id}",
+                            StringEntity(
+                                """{"doc":{"transform_metadata":{"last_updated_at":${System.nanoTime()}}}}""",
+                                ContentType.APPLICATION_JSON,
+                            ),
+                        )
+                    } catch (e: ResponseException) {
+                        assertEquals(RestStatus.CONFLICT, e.response.restStatus())
+                    }
+                }
+            }
+        writer.start()
+        try {
+            repeat(100) {
+                val response = client().makeRequest("POST", "$TRANSFORM_BASE_URI/${transform.id}/_stop")
+                assertEquals("Stop transform failed", RestStatus.OK, response.restStatus())
+            }
+        } finally {
+            writing.set(false)
+            writer.join()
         }
     }
 }
