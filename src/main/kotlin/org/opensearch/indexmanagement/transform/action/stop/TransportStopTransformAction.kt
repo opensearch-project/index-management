@@ -192,7 +192,7 @@ constructor(
                     ),
                 )
                 .routing(transform.id)
-                .retryOnConflict(3)
+                .retryOnConflict(METADATA_UPDATE_RETRIES)
         client.update(
             updateRequest,
             object : ActionListener<UpdateResponse> {
@@ -236,5 +236,9 @@ constructor(
                 }
             },
         )
+    }
+
+    companion object {
+        private const val METADATA_UPDATE_RETRIES = 3
     }
 }
