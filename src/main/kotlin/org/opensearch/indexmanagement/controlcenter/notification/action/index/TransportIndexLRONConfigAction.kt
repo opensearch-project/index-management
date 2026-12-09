@@ -132,8 +132,10 @@ constructor(
                     { e ->
                         when {
                             !isNotFound(e) -> actionListener.onFailure(e)
+
                             // the only channel of the lookup is the missing one
                             channelIds.size == 1 -> onChannelsChecked(channelIds)
+
                             else -> findMissingChannels(channelIds, emptyList())
                         }
                     },
