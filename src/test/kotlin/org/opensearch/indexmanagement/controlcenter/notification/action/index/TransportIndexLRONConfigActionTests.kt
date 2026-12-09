@@ -90,9 +90,14 @@ class TransportIndexLRONConfigActionTests : OpenSearchTestCase() {
         class Failure(val exception: Exception) : Lookup()
     }
 
-    /** Answers the lookups of the channels (and the write of the config) the action sends to the client. */
+    /**
+     * Answers the lookups of the channels (and the write of the config) the action sends to the client. A lookup of one channel answers
+     * like the Notifications plugin: a not found exception for a channel that does not exist. A lookup of several channels fails with a
+     * not found exception naming the missing ones if any of them does not exist, and gets all of them otherwise.
+     */
     private inner class FakeClient(private val lookups: Map<String, Lookup>) : NodeClient(Settings.EMPTY, threadPool) {
-        val lookedUp = mutableListOf<String>()
+        // the IDs of every lookup the action made
+        val requests = mutableListOf<Set<String>>()
         val userInfoDuringLookup = mutableListOf<String?>()
         val indexRequests = mutableListOf<IndexRequest>()
 
@@ -104,15 +109,29 @@ class TransportIndexLRONConfigActionTests : OpenSearchTestCase() {
         ) {
             when (request) {
                 is GetNotificationConfigRequest -> {
-                    val channelId = request.configIds.single()
-                    lookedUp.add(channelId)
+                    val channelIds = request.configIds
+                    requests.add(channelIds)
                     userInfoDuringLookup.add(threadContext.getTransient<String>(userInfoKey))
                     val typedListener = listener as ActionListener<GetNotificationConfigResponse>
-                    when (val lookup = lookups.getValue(channelId)) {
-                        is Lookup.Found -> typedListener.onResponse(GetNotificationConfigResponse(searchResultOf(channelId)))
-                        is Lookup.Empty -> typedListener.onResponse(GetNotificationConfigResponse(NotificationConfigSearchResult(emptyList<NotificationConfigInfo>())))
-                        is Lookup.NotFound -> typedListener.onFailure(OpenSearchStatusException("NotificationConfig $channelId not found", RestStatus.NOT_FOUND))
-                        is Lookup.Failure -> typedListener.onFailure(lookup.exception)
+                    val failure = channelIds.map { lookups.getValue(it) }.filterIsInstance<Lookup.Failure>().firstOrNull()
+                    val missing = channelIds.filter { lookups.getValue(it).let { lookup -> lookup is Lookup.NotFound || lookup is Lookup.Empty } }
+                    when {
+                        failure != null -> typedListener.onFailure(failure.exception)
+
+                        // a lookup of one channel that does not exist, or of several channels of which some do not exist
+                        missing.isNotEmpty() && (channelIds.size > 1 || lookups.getValue(missing.first()) is Lookup.NotFound) ->
+                            typedListener.onFailure(
+                                OpenSearchStatusException(
+                                    "NotificationConfig ${if (channelIds.size == 1) missing.first() else missing.toString()} not found",
+                                    RestStatus.NOT_FOUND,
+                                ),
+                            )
+
+                        // a successful answer without the channel
+                        missing.isNotEmpty() ->
+                            typedListener.onResponse(GetNotificationConfigResponse(NotificationConfigSearchResult(emptyList<NotificationConfigInfo>())))
+
+                        else -> typedListener.onResponse(GetNotificationConfigResponse(searchResultOf(channelIds)))
                     }
                 }
 
@@ -129,9 +148,9 @@ class TransportIndexLRONConfigActionTests : OpenSearchTestCase() {
         }
     }
 
-    private fun searchResultOf(channelId: String): NotificationConfigSearchResult {
+    private fun searchResultOf(channelIds: Set<String>): NotificationConfigSearchResult {
         val config = NotificationConfig("name", "description", ConfigType.WEBHOOK, Webhook("http://localhost/hook"), true)
-        return NotificationConfigSearchResult(NotificationConfigInfo(channelId, Instant.now(), Instant.now(), config))
+        return NotificationConfigSearchResult(channelIds.map { NotificationConfigInfo(it, Instant.now(), Instant.now(), config) })
     }
 
     private fun action(client: NodeClient): TransportIndexLRONConfigAction = TransportIndexLRONConfigAction(
@@ -161,7 +180,7 @@ class TransportIndexLRONConfigActionTests : OpenSearchTestCase() {
         val response = run(client, config)
 
         assertEquals(config.channels, response.lronConfig.channels)
-        assertEquals(listOf("channel-a", "channel-b"), client.lookedUp)
+        assertEquals("All channels are looked up with one call", listOf(setOf("channel-a", "channel-b")), client.requests)
     }
 
     fun `test a config with channels that do not exist is rejected and names them`() {
@@ -171,6 +190,37 @@ class TransportIndexLRONConfigActionTests : OpenSearchTestCase() {
 
         assertTrue(e.message, e.message!!.contains("[channel-b, channel-c]"))
         assertFalse(e.message, e.message!!.contains("channel-a"))
+        // one lookup of all channels, then one by one to find out which of them are missing
+        assertEquals(listOf(setOf("channel-a", "channel-b", "channel-c"), setOf("channel-a"), setOf("channel-b"), setOf("channel-c")), client.requests)
+    }
+
+    fun `test a config with a single missing channel is rejected without more lookups`() {
+        val client = FakeClient(mapOf("channel-a" to Lookup.NotFound))
+
+        val e = expectThrows(IllegalArgumentException::class.java) { run(client, configWith("channel-a")) }
+
+        assertTrue(e.message, e.message!!.contains("[channel-a]"))
+        assertEquals(listOf(setOf("channel-a")), client.requests)
+    }
+
+    fun `test a successful lookup that lacks a channel names it without more lookups`() {
+        val client = FakeClient(mapOf("channel-a" to Lookup.Empty))
+
+        val e = expectThrows(IllegalArgumentException::class.java) { run(client, configWith("channel-a")) }
+
+        assertTrue(e.message, e.message!!.contains("[channel-a]"))
+        assertEquals(listOf(setOf("channel-a")), client.requests)
+    }
+
+    fun `test many channels that exist need one lookup`() {
+        val ids = (1..20).map { "channel-$it" }
+        val client = FakeClient(ids.associateWith { Lookup.Found })
+
+        run(client, configWith(*ids.toTypedArray()), dryRun = false)
+
+        assertEquals(1, client.requests.size)
+        assertEquals(ids.toSet(), client.requests.single())
+        assertEquals(1, client.indexRequests.size)
     }
 
     fun `test a config with a missing channel is not stored`() {
@@ -196,6 +246,7 @@ class TransportIndexLRONConfigActionTests : OpenSearchTestCase() {
         val e = expectThrows(OpenSearchStatusException::class.java) { run(client, configWith("channel-a", "channel-b"), dryRun = false) }
 
         assertEquals(RestStatus.FORBIDDEN, e.status())
+        assertEquals("A failure that is not a missing channel must not lead to more lookups", 1, client.requests.size)
         assertTrue("Nothing must be stored when a channel could not be checked", client.indexRequests.isEmpty())
     }
 
@@ -204,7 +255,7 @@ class TransportIndexLRONConfigActionTests : OpenSearchTestCase() {
 
         run(client, configWith("channel-a", "channel-a"))
 
-        assertEquals(listOf("channel-a"), client.lookedUp)
+        assertEquals(listOf(setOf("channel-a")), client.requests)
     }
 
     fun `test a config without channels is not checked`() {
@@ -219,7 +270,7 @@ class TransportIndexLRONConfigActionTests : OpenSearchTestCase() {
 
         run(client, config)
 
-        assertTrue("No channel to look up", client.lookedUp.isEmpty())
+        assertTrue("No channel to look up", client.requests.isEmpty())
     }
 
     // Dashboards asks with a dry run and a made up channel whether the user may edit configs at all
@@ -229,7 +280,7 @@ class TransportIndexLRONConfigActionTests : OpenSearchTestCase() {
         val response = run(client, configWith("test"), dryRun = true)
 
         assertEquals(listOf(Channel("test")), response.lronConfig.channels)
-        assertTrue("A dry run must not look up channels", client.lookedUp.isEmpty())
+        assertTrue("A dry run must not look up channels", client.requests.isEmpty())
         assertTrue("A dry run must not store the config", client.indexRequests.isEmpty())
     }
 
@@ -246,7 +297,7 @@ class TransportIndexLRONConfigActionTests : OpenSearchTestCase() {
 
         run(client, config)
 
-        assertTrue("A disabled config must not look up channels", client.lookedUp.isEmpty())
+        assertTrue("A disabled config must not look up channels", client.requests.isEmpty())
         assertEquals(1, client.indexRequests.size)
     }
 
