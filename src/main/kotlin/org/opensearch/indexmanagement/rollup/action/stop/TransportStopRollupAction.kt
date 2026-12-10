@@ -26,6 +26,7 @@ import org.opensearch.commons.ConfigConstants
 import org.opensearch.core.action.ActionListener
 import org.opensearch.core.rest.RestStatus
 import org.opensearch.core.xcontent.NamedXContentRegistry
+import org.opensearch.index.engine.VersionConflictEngineException
 import org.opensearch.indexmanagement.IndexManagementPlugin
 import org.opensearch.indexmanagement.opensearchapi.parseWithType
 import org.opensearch.indexmanagement.rollup.model.Rollup
@@ -106,7 +107,7 @@ constructor(
                             return
                         }
                         if (rollup.metadataID != null) {
-                            getRollupMetadata(rollup, request, actionListener)
+                            getRollupMetadata(rollup, request, actionListener, 1)
                         } else {
                             updateRollupJob(rollup, request, actionListener)
                         }
@@ -120,7 +121,12 @@ constructor(
         }
     }
 
-    private fun getRollupMetadata(rollup: Rollup, request: StopRollupRequest, actionListener: ActionListener<AcknowledgedResponse>) {
+    private fun getRollupMetadata(
+        rollup: Rollup,
+        request: StopRollupRequest,
+        actionListener: ActionListener<AcknowledgedResponse>,
+        attempt: Int,
+    ) {
         val req = GetRequest(IndexManagementPlugin.INDEX_MANAGEMENT_INDEX, rollup.metadataID).routing(rollup.id)
         client.get(
             req,
@@ -143,7 +149,7 @@ constructor(
                             // If there is no metadata there is nothing to stop, proceed to disable job
                             updateRollupJob(rollup, request, actionListener)
                         } else {
-                            updateRollupMetadata(rollup, metadata, request, actionListener)
+                            updateRollupMetadata(rollup, metadata, request, actionListener, attempt)
                         }
                     }
                 }
@@ -168,6 +174,7 @@ constructor(
         metadata: RollupMetadata,
         request: StopRollupRequest,
         actionListener: ActionListener<AcknowledgedResponse>,
+        attempt: Int,
     ) {
         val now = Instant.now().toEpochMilli()
         val updatedStatus =
@@ -194,6 +201,8 @@ constructor(
                     ),
                 )
                 .routing(rollup.id)
+                .setIfSeqNo(metadata.seqNo)
+                .setIfPrimaryTerm(metadata.primaryTerm)
         client.update(
             updateRequest,
             object : ActionListener<UpdateResponse> {
@@ -206,7 +215,12 @@ constructor(
                 }
 
                 override fun onFailure(e: Exception) {
-                    actionListener.onFailure(ExceptionsHelper.unwrapCause(e) as Exception)
+                    val cause = ExceptionsHelper.unwrapCause(e) as Exception
+                    if (cause is VersionConflictEngineException && attempt < METADATA_UPDATE_ATTEMPTS) {
+                        getRollupMetadata(rollup, request, actionListener, attempt + 1)
+                    } else {
+                        actionListener.onFailure(cause)
+                    }
                 }
             },
         )
@@ -238,5 +252,9 @@ constructor(
                 }
             },
         )
+    }
+
+    companion object {
+        private const val METADATA_UPDATE_ATTEMPTS = 4
     }
 }

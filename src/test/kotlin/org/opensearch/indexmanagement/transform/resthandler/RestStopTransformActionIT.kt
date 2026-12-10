@@ -5,8 +5,11 @@
 
 package org.opensearch.indexmanagement.transform.resthandler
 
+import org.apache.hc.core5.http.ContentType
+import org.apache.hc.core5.http.io.entity.StringEntity
 import org.opensearch.client.ResponseException
 import org.opensearch.core.rest.RestStatus
+import org.opensearch.indexmanagement.IndexManagementPlugin.Companion.INDEX_MANAGEMENT_INDEX
 import org.opensearch.indexmanagement.IndexManagementPlugin.Companion.TRANSFORM_BASE_URI
 import org.opensearch.indexmanagement.common.model.dimension.DateHistogram
 import org.opensearch.indexmanagement.common.model.dimension.Terms
@@ -21,6 +24,7 @@ import org.opensearch.search.aggregations.AggregatorFactories
 import org.opensearch.test.junit.annotations.TestLogging
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 @TestLogging(value = "level:DEBUG", reason = "Debugging tests")
 @Suppress("UNCHECKED_CAST")
@@ -189,6 +193,61 @@ class RestStopTransformActionIT : TransformRestTestCase() {
             fail("Expected 400 Method NOT_FOUND response")
         } catch (e: ResponseException) {
             assertEquals("Unexpected status", RestStatus.NOT_FOUND, e.response.restStatus())
+        }
+    }
+
+    @Throws(Exception::class)
+    fun `test stopping a transform keeps a terminal status the runner writes during the stop`() {
+        val transform =
+            createTransform(
+                randomTransform()
+                    .copy(
+                        jobSchedule = IntervalSchedule(Instant.now(), 1, ChronoUnit.MINUTES),
+                        enabled = true,
+                        enabledAt = Instant.now(),
+                        metadataId = null,
+                        continuous = false,
+                    ),
+            )
+        updateTransformStartTime(transform)
+        val metadataId =
+            waitFor {
+                val updatedTransform = getTransform(transform.id)
+                assertEquals(TransformMetadata.Status.FINISHED, getTransformMetadata(updatedTransform.metadataId!!).status)
+                assertFalse(updatedTransform.enabled)
+                updatedTransform.metadataId!!
+            }
+        val metadataDoc = "$INDEX_MANAGEMENT_INDEX/_doc/$metadataId?routing=${transform.id}"
+        val metadataUpdate = "$INDEX_MANAGEMENT_INDEX/_update/$metadataId?routing=${transform.id}"
+        listOf(TransformMetadata.Status.FINISHED, TransformMetadata.Status.FAILED).forEach { terminal ->
+            repeat(30) {
+                adminClient().makeRequest(
+                    "POST", metadataUpdate,
+                    StringEntity("""{"doc":{"transform_metadata":{"status":"started"}}}""", ContentType.APPLICATION_JSON),
+                )
+                val doc = adminClient().makeRequest("GET", metadataDoc).asMap()
+                val runnerWrote = AtomicBoolean(false)
+                val delayMillis = randomIntBetween(0, 20).toLong()
+                val runner =
+                    Thread {
+                        Thread.sleep(delayMillis)
+                        try {
+                            adminClient().makeRequest(
+                                "POST", "$metadataUpdate&if_seq_no=${doc["_seq_no"]}&if_primary_term=${doc["_primary_term"]}",
+                                StringEntity("""{"doc":{"transform_metadata":{"status":"${terminal.type}"}}}""", ContentType.APPLICATION_JSON),
+                            )
+                            runnerWrote.set(true)
+                        } catch (e: ResponseException) {
+                            assertEquals(RestStatus.CONFLICT, e.response.restStatus())
+                        }
+                    }
+                runner.start()
+                val response = client().makeRequest("POST", "$TRANSFORM_BASE_URI/${transform.id}/_stop")
+                runner.join()
+                assertEquals(mapOf("acknowledged" to true), response.asMap())
+                val expected = if (runnerWrote.get()) terminal else TransformMetadata.Status.STOPPED
+                assertEquals("Stop overwrote the runner's $terminal", expected, getTransformMetadata(metadataId).status)
+            }
         }
     }
 }
