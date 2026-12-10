@@ -301,4 +301,39 @@ class RestStopTransformActionIT : TransformRestTestCase() {
             }
         }
     }
+
+    @Throws(Exception::class)
+    fun `test stopping a transform returns a metadata write failure that is not a conflict`() {
+        val transform =
+            createTransform(
+                randomTransform()
+                    .copy(
+                        jobSchedule = IntervalSchedule(Instant.now(), 1, ChronoUnit.MINUTES),
+                        enabled = true,
+                        enabledAt = Instant.now(),
+                        metadataId = null,
+                        continuous = false,
+                    ),
+            )
+        updateTransformStartTime(transform)
+        waitFor {
+            val updatedTransform = getTransform(transform.id)
+            assertEquals(TransformMetadata.Status.FINISHED, getTransformMetadata(updatedTransform.metadataId!!).status)
+            assertFalse(updatedTransform.enabled)
+        }
+        setIndexManagementWriteBlock(true)
+        try {
+            val e = expectThrows(ResponseException::class.java) { client().makeRequest("POST", "$TRANSFORM_BASE_URI/${transform.id}/_stop") }
+            assertEquals(RestStatus.FORBIDDEN, e.response.restStatus())
+        } finally {
+            setIndexManagementWriteBlock(false)
+        }
+    }
+
+    private fun setIndexManagementWriteBlock(blocked: Boolean) {
+        adminClient().makeRequest(
+            "PUT", "$INDEX_MANAGEMENT_INDEX/_settings",
+            StringEntity("""{"index.blocks.write":${if (blocked) "true" else "null"}}""", ContentType.APPLICATION_JSON),
+        )
+    }
 }
