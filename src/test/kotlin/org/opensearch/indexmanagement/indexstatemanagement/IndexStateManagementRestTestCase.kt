@@ -70,6 +70,7 @@ import org.opensearch.indexmanagement.util._ID
 import org.opensearch.indexmanagement.util._PRIMARY_TERM
 import org.opensearch.indexmanagement.util._SEQ_NO
 import org.opensearch.indexmanagement.waitFor
+import org.opensearch.jobscheduler.spi.LockModel
 import org.opensearch.jobscheduler.spi.schedule.IntervalSchedule
 import org.opensearch.rest.RestRequest
 import org.opensearch.search.SearchModule
@@ -78,6 +79,8 @@ import java.io.IOException
 import java.time.Duration
 import java.time.Instant
 import java.util.Locale
+
+private const val JOB_LOCK_INDEX = ".opendistro-job-scheduler-lock"
 
 abstract class IndexStateManagementRestTestCase : IndexManagementRestTestCase() {
     @After
@@ -479,6 +482,18 @@ abstract class IndexStateManagementRestTestCase : IndexManagementRestTestCase() 
         config!!
     }
 
+    @Suppress("UNCHECKED_CAST")
+    private fun jobLockHeld(job: ManagedIndexConfig): Boolean {
+        val response =
+            try {
+                adminClient().makeRequest("GET", "$JOB_LOCK_INDEX/_doc/${LockModel.generateLockId(INDEX_MANAGEMENT_INDEX, job.id)}")
+            } catch (e: ResponseException) {
+                if (e.response.restStatus() == RestStatus.NOT_FOUND) return false
+                throw e
+            }
+        return (response.asMap()["_source"] as Map<String, Any>)["released"] != true
+    }
+
     protected fun updateManagedIndexConfigStartTime(update: ManagedIndexConfig, desiredStartTimeMillis: Long? = null, retryOnConflict: Int = 0) {
         // Before updating start time of a job always make sure there are no unassigned shards that could cause the config
         // index to move to a new node and negate this forced start
@@ -496,6 +511,8 @@ abstract class IndexStateManagementRestTestCase : IndexManagementRestTestCase() 
                 }
             }
         }
+        // A run that finds the lock of the run before it still held skips, and nothing runs the job again before the test times out.
+        waitFor { assertFalse("the last run of ${update.index} still holds the job lock", jobLockHeld(update)) }
         val intervalSchedule = (update.jobSchedule as IntervalSchedule)
         val millis = Duration.of(intervalSchedule.interval.toLong(), intervalSchedule.unit).minusSeconds(2).toMillis()
         val startTimeMillis = desiredStartTimeMillis ?: Instant.now().toEpochMilli() - millis

@@ -7,7 +7,6 @@ package org.opensearch.indexmanagement.indexstatemanagement
 
 import org.apache.hc.core5.http.ContentType
 import org.apache.hc.core5.http.io.entity.StringEntity
-import org.opensearch.client.ResponseException
 import org.opensearch.core.rest.RestStatus
 import org.opensearch.indexmanagement.IndexManagementPlugin.Companion.INDEX_MANAGEMENT_INDEX
 import org.opensearch.indexmanagement.indexstatemanagement.action.IndexPriorityAction
@@ -19,7 +18,6 @@ import org.opensearch.indexmanagement.indexstatemanagement.model.Transition
 import org.opensearch.indexmanagement.makeRequest
 import org.opensearch.indexmanagement.spi.indexstatemanagement.Step
 import org.opensearch.indexmanagement.waitFor
-import org.opensearch.jobscheduler.spi.LockModel
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Locale
@@ -64,7 +62,7 @@ class ManagedIndexUuidRemapperIT : IndexStateManagementRestTestCase() {
 
             // One run completes the policy only if the job carries on in "warm". A job that started over would only be
             // initialized in "hot" by that run.
-            startNextRun(job)
+            updateManagedIndexConfigStartTime(job)
             waitFor { assertEquals(true, getExplainManagedIndexMetaData(index).policyCompleted) }
         }
     }
@@ -87,9 +85,9 @@ class ManagedIndexUuidRemapperIT : IndexStateManagementRestTestCase() {
     /** Runs the index's job until the index is in state "warm" with its index priority set. */
     private fun moveToWarm(index: String, policyID: String) {
         val job = initialize(index, policyID)
-        startNextRun(job)
+        updateManagedIndexConfigStartTime(job)
         waitFor { assertEquals("warm", getExplainManagedIndexMetaData(index).transitionTo) }
-        startNextRun(job)
+        updateManagedIndexConfigStartTime(job)
         waitFor {
             val metadata = getExplainManagedIndexMetaData(index)
             assertEquals("warm", metadata.stateMetaData?.name)
@@ -101,28 +99,9 @@ class ManagedIndexUuidRemapperIT : IndexStateManagementRestTestCase() {
     /** Runs the index's job once, which saves its progress, and returns the job. */
     private fun initialize(index: String, policyID: String): ManagedIndexConfig {
         val job = getExistingManagedIndexConfig(index)
-        startNextRun(job)
+        updateManagedIndexConfigStartTime(job)
         waitFor { assertEquals(policyID, getExplainManagedIndexMetaData(index).policyID) }
         return job
-    }
-
-    /** A run that finds the lock of the run before it still held skips, and nothing runs the job again before the test times out. */
-    private fun startNextRun(job: ManagedIndexConfig) {
-        waitFor { assertFalse("the last run of ${job.index} still holds the job lock", jobLockHeld(job)) }
-        updateManagedIndexConfigStartTime(job)
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun jobLockHeld(job: ManagedIndexConfig): Boolean {
-        val response =
-            try {
-                adminClient().makeRequest("GET", "$JOB_LOCK_INDEX/_doc/${LockModel.generateLockId(INDEX_MANAGEMENT_INDEX, job.id)}")
-            } catch (e: ResponseException) {
-                if (e.response.restStatus() == RestStatus.NOT_FOUND) return false
-                throw e
-            }
-        val lock = response.asMap()["_source"] as Map<String, Any>
-        return lock["released"] != true
     }
 
     // The snapshot, delete and restore requests include the config index, a system index, so they use the admin client.
@@ -149,7 +128,6 @@ class ManagedIndexUuidRemapperIT : IndexStateManagementRestTestCase() {
 
     companion object {
         private const val SNAPSHOT = "snapshot"
-        private const val JOB_LOCK_INDEX = ".opendistro-job-scheduler-lock"
         private const val WARM_INDEX_PRIORITY = 42
     }
 }
