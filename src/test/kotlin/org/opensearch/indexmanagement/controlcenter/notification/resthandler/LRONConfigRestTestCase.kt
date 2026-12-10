@@ -16,6 +16,7 @@ import org.opensearch.client.ResponseException
 import org.opensearch.core.rest.RestStatus
 import org.opensearch.indexmanagement.IndexManagementPlugin
 import org.opensearch.indexmanagement.IndexManagementRestTestCase
+import org.opensearch.indexmanagement.controlcenter.notification.createLRONTestChannels
 import org.opensearch.indexmanagement.controlcenter.notification.initNodeIdsInRestIT
 import org.opensearch.indexmanagement.controlcenter.notification.model.LRONConfig
 import org.opensearch.indexmanagement.controlcenter.notification.toJsonString
@@ -26,6 +27,8 @@ abstract class LRONConfigRestTestCase : IndexManagementRestTestCase() {
     fun prepareForIT() {
         // init cluster node ids in integ test
         initNodeIdsInRestIT(client())
+        // a LRONConfig is rejected when one of its channels does not exist
+        createLRONTestChannels(client())
     }
 
     @After
