@@ -79,7 +79,8 @@ data class Rollup(
 
                     is IntervalSchedule -> {
                         val intervalSchedule = jobSchedule as IntervalSchedule
-                        IntervalSchedule(intervalSchedule.startTime.minusMillis(intervalSchedule.delay ?: 0), intervalSchedule.interval, intervalSchedule.unit, delay ?: 0)
+                        val startTimeWithoutDelay = intervalSchedule.startTime.minusMillis(intervalSchedule.delay ?: 0)
+                        IntervalSchedule(startTimeWithoutDelay, intervalSchedule.interval, intervalSchedule.unit, delay ?: 0)
                     }
 
                     else -> jobSchedule
