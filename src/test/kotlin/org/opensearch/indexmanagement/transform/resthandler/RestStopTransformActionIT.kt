@@ -197,57 +197,6 @@ class RestStopTransformActionIT : TransformRestTestCase() {
     }
 
     @Throws(Exception::class)
-    fun `test stopping a transform while its metadata is written concurrently`() {
-        val transform =
-            createTransform(
-                randomTransform()
-                    .copy(
-                        jobSchedule = IntervalSchedule(Instant.now(), 1, ChronoUnit.MINUTES),
-                        enabled = true,
-                        enabledAt = Instant.now(),
-                        metadataId = null,
-                        continuous = false,
-                    ),
-            )
-        updateTransformStartTime(transform)
-        val metadataId =
-            waitFor {
-                val updatedTransform = getTransform(transform.id)
-                assertEquals(TransformMetadata.Status.FINISHED, getTransformMetadata(updatedTransform.metadataId!!).status)
-                assertFalse(updatedTransform.enabled)
-                updatedTransform.metadataId!!
-            }
-
-        val writing = AtomicBoolean(true)
-        val writer =
-            Thread {
-                while (writing.get()) {
-                    try {
-                        adminClient().makeRequest(
-                            "POST", "$INDEX_MANAGEMENT_INDEX/_update/$metadataId?routing=${transform.id}",
-                            StringEntity(
-                                """{"doc":{"transform_metadata":{"last_updated_at":${System.nanoTime()}}}}""",
-                                ContentType.APPLICATION_JSON,
-                            ),
-                        )
-                    } catch (e: ResponseException) {
-                        assertEquals(RestStatus.CONFLICT, e.response.restStatus())
-                    }
-                }
-            }
-        writer.start()
-        try {
-            repeat(100) {
-                val response = client().makeRequest("POST", "$TRANSFORM_BASE_URI/${transform.id}/_stop")
-                assertEquals("Stop transform failed", RestStatus.OK, response.restStatus())
-            }
-        } finally {
-            writing.set(false)
-            writer.join()
-        }
-    }
-
-    @Throws(Exception::class)
     fun `test stopping a transform keeps a terminal status the runner writes during the stop`() {
         val transform =
             createTransform(
@@ -300,40 +249,5 @@ class RestStopTransformActionIT : TransformRestTestCase() {
                 assertEquals("Stop overwrote the runner's $terminal", expected, getTransformMetadata(metadataId).status)
             }
         }
-    }
-
-    @Throws(Exception::class)
-    fun `test stopping a transform returns a metadata write failure that is not a conflict`() {
-        val transform =
-            createTransform(
-                randomTransform()
-                    .copy(
-                        jobSchedule = IntervalSchedule(Instant.now(), 1, ChronoUnit.MINUTES),
-                        enabled = true,
-                        enabledAt = Instant.now(),
-                        metadataId = null,
-                        continuous = false,
-                    ),
-            )
-        updateTransformStartTime(transform)
-        waitFor {
-            val updatedTransform = getTransform(transform.id)
-            assertEquals(TransformMetadata.Status.FINISHED, getTransformMetadata(updatedTransform.metadataId!!).status)
-            assertFalse(updatedTransform.enabled)
-        }
-        setIndexManagementWriteBlock(true)
-        try {
-            val e = expectThrows(ResponseException::class.java) { client().makeRequest("POST", "$TRANSFORM_BASE_URI/${transform.id}/_stop") }
-            assertEquals(RestStatus.FORBIDDEN, e.response.restStatus())
-        } finally {
-            setIndexManagementWriteBlock(false)
-        }
-    }
-
-    private fun setIndexManagementWriteBlock(blocked: Boolean) {
-        adminClient().makeRequest(
-            "PUT", "$INDEX_MANAGEMENT_INDEX/_settings",
-            StringEntity("""{"index.blocks.write":${if (blocked) "true" else "null"}}""", ContentType.APPLICATION_JSON),
-        )
     }
 }

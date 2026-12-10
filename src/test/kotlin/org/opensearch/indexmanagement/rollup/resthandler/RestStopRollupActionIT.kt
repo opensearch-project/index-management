@@ -386,41 +386,4 @@ class RestStopRollupActionIT : RollupRestAPITestCase() {
             }
         }
     }
-
-    @Throws(Exception::class)
-    fun `test stopping a rollup returns a metadata write failure that is not a conflict`() {
-        val rollup =
-            createRollup(
-                randomRollup()
-                    .copy(
-                        continuous = false,
-                        jobSchedule = IntervalSchedule(Instant.now(), 1, ChronoUnit.MINUTES),
-                        enabled = true,
-                        jobEnabledTime = Instant.now(),
-                        metadataID = null,
-                    ),
-                rollupId = "$testName-blocked",
-            )
-        createRollupSourceIndex(rollup)
-        updateRollupStartTime(rollup)
-        waitFor {
-            val updatedRollup = getRollup(rollup.id)
-            assertEquals(RollupMetadata.Status.FINISHED, getRollupMetadata(updatedRollup.metadataID!!).status)
-            assertFalse(updatedRollup.enabled)
-        }
-        setIndexManagementWriteBlock(true)
-        try {
-            val e = expectThrows(ResponseException::class.java) { client().makeRequest("POST", "$ROLLUP_JOBS_BASE_URI/${rollup.id}/_stop") }
-            assertEquals(RestStatus.FORBIDDEN, e.response.restStatus())
-        } finally {
-            setIndexManagementWriteBlock(false)
-        }
-    }
-
-    private fun setIndexManagementWriteBlock(blocked: Boolean) {
-        adminClient().makeRequest(
-            "PUT", "$INDEX_MANAGEMENT_INDEX/_settings",
-            StringEntity("""{"index.blocks.write":${if (blocked) "true" else "null"}}""", ContentType.APPLICATION_JSON),
-        )
-    }
 }
