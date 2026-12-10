@@ -148,6 +148,26 @@ class XContentTests : OpenSearchTestCase() {
         assertEquals(startTime.plusMillis(delay), (parsedRollup.schedule as IntervalSchedule).startTime)
     }
 
+    fun `test parsing a new continuous rollup replaces the schedule delay with the rollup delay`() {
+        val startTime = Instant.now().truncatedTo(ChronoUnit.MILLIS)
+        val scheduleDelay = randomLongBetween(1, 60000000)
+        for (rollupDelay in listOf(null, randomLongBetween(1, 60000000))) {
+            val rollup =
+                randomRollup().copy(
+                    seqNo = SequenceNumbers.UNASSIGNED_SEQ_NO,
+                    primaryTerm = SequenceNumbers.UNASSIGNED_PRIMARY_TERM,
+                    continuous = true,
+                    delay = rollupDelay,
+                    jobSchedule = IntervalSchedule(startTime, 1, ChronoUnit.MINUTES),
+                )
+            val schedule = """"schedule":{"interval":{"start_time":${startTime.toEpochMilli()},"period":1,"unit":"Minutes","schedule_delay":$scheduleDelay}}"""
+            val rollupString = rollup.toJsonString(XCONTENT_WITHOUT_TYPE).replace(Regex(""""schedule":\{"interval":\{[^}]*\}\}"""), schedule)
+            assertTrue("Test input has no schedule delay", rollupString.contains(schedule))
+            val parsedRollup = Rollup.parse(parser(rollupString), rollup.id, rollup.seqNo, rollup.primaryTerm)
+            assertEquals(startTime.plusMillis(rollupDelay ?: 0), (parsedRollup.schedule as IntervalSchedule).startTime)
+        }
+    }
+
     fun `test parsing a new rollup without a schedule start time starts it now`() {
         val rollup =
             randomRollup().copy(
