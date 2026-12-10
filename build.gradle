@@ -411,6 +411,7 @@ def _numNodes = findProperty('numNodes') as Integer ?: 1
 testClusters.integTest {
     plugin(project.tasks.bundlePlugin.archiveFile)
     testDistribution = "ARCHIVE"
+    // TODO: remove when CI runs a JDK with https://bugs.openjdk.org/browse/JDK-8394840 fixed (JDK 28).
     if (BuildParams.runtimeJavaVersion >= JavaVersion.VERSION_22) {
         jvmArgs("-XX:+UnlockDiagnosticVMOptions", "-XX:-ReduceAllocationMerges")
     }
