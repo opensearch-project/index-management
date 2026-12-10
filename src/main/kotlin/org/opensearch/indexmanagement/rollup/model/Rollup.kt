@@ -79,8 +79,7 @@ data class Rollup(
 
                     is IntervalSchedule -> {
                         val intervalSchedule = jobSchedule as IntervalSchedule
-                        val startTimeWithoutDelay = intervalSchedule.startTime.minusMillis(intervalSchedule.delay ?: 0)
-                        IntervalSchedule(startTimeWithoutDelay, intervalSchedule.interval, intervalSchedule.unit, delay ?: 0)
+                        IntervalSchedule(intervalSchedule.initialStartTime(), intervalSchedule.interval, intervalSchedule.unit, delay ?: 0)
                     }
 
                     else -> jobSchedule
@@ -410,8 +409,8 @@ data class Rollup(
             // If the seqNo/primaryTerm are unassigned this job hasn't been created yet so we instantiate the startTime
             // TODO: Make startTime public in Job Scheduler so we can just directly check the value
             if (seqNo == SequenceNumbers.UNASSIGNED_SEQ_NO || primaryTerm == SequenceNumbers.UNASSIGNED_PRIMARY_TERM) {
-                if (schedule is IntervalSchedule && schedule.delay == null) {
-                    schedule = IntervalSchedule(schedule.startTime ?: Instant.now(), schedule.interval, schedule.unit, 0)
+                if (schedule is IntervalSchedule) {
+                    schedule = IntervalSchedule(schedule.initialStartTime() ?: Instant.now(), schedule.interval, schedule.unit, schedule.delay ?: 0)
                 }
             }
 
@@ -440,6 +439,10 @@ data class Rollup(
         }
     }
 }
+
+// Job Scheduler keeps initialStartTime private, and getStartTime() returns it plus the schedule delay:
+// https://github.com/opensearch-project/job-scheduler/blob/14106a2c/spi/src/main/java/org/opensearch/jobscheduler/spi/schedule/IntervalSchedule.java#L75-L93
+private fun IntervalSchedule.initialStartTime(): Instant? = startTime?.minusMillis(delay ?: 0)
 
 sealed class RollupJobValidationResult {
     object Valid : RollupJobValidationResult()
