@@ -26,6 +26,7 @@ import org.opensearch.commons.ConfigConstants
 import org.opensearch.core.action.ActionListener
 import org.opensearch.core.rest.RestStatus
 import org.opensearch.core.xcontent.NamedXContentRegistry
+import org.opensearch.index.engine.VersionConflictEngineException
 import org.opensearch.indexmanagement.IndexManagementPlugin
 import org.opensearch.indexmanagement.IndexManagementPlugin.Companion.INDEX_MANAGEMENT_INDEX
 import org.opensearch.indexmanagement.opensearchapi.parseFromGetResponse
@@ -107,7 +108,7 @@ constructor(
                             return
                         }
                         if (transform.metadataId != null) {
-                            retrieveAndUpdateTransformMetadata(transform, request, actionListener)
+                            retrieveAndUpdateTransformMetadata(transform, request, actionListener, 1)
                         } else {
                             updateTransformJob(transform, request, actionListener)
                         }
@@ -125,6 +126,7 @@ constructor(
         transform: Transform,
         request: StopTransformRequest,
         actionListener: ActionListener<AcknowledgedResponse>,
+        attempt: Int,
     ) {
         val req = GetRequest(IndexManagementPlugin.INDEX_MANAGEMENT_INDEX, transform.metadataId).routing(transform.id)
         client.get(
@@ -148,7 +150,7 @@ constructor(
                             // If there is no metadata there is nothing to stop, proceed to disable job
                             updateTransformJob(transform, request, actionListener)
                         } else {
-                            updateTransformMetadata(transform, metadata, request, actionListener)
+                            updateTransformMetadata(transform, metadata, request, actionListener, attempt)
                         }
                     }
                 }
@@ -172,6 +174,7 @@ constructor(
         metadata: TransformMetadata,
         request: StopTransformRequest,
         actionListener: ActionListener<AcknowledgedResponse>,
+        attempt: Int,
     ) {
         val now = Instant.now().toEpochMilli()
         val updatedStatus =
@@ -192,7 +195,8 @@ constructor(
                     ),
                 )
                 .routing(transform.id)
-                .retryOnConflict(METADATA_UPDATE_RETRIES)
+                .setIfSeqNo(metadata.seqNo)
+                .setIfPrimaryTerm(metadata.primaryTerm)
         client.update(
             updateRequest,
             object : ActionListener<UpdateResponse> {
@@ -205,7 +209,12 @@ constructor(
                 }
 
                 override fun onFailure(e: Exception) {
-                    actionListener.onFailure(ExceptionsHelper.unwrapCause(e) as Exception)
+                    val cause = ExceptionsHelper.unwrapCause(e) as Exception
+                    if (cause is VersionConflictEngineException && attempt < METADATA_UPDATE_ATTEMPTS) {
+                        retrieveAndUpdateTransformMetadata(transform, request, actionListener, attempt + 1)
+                    } else {
+                        actionListener.onFailure(cause)
+                    }
                 }
             },
         )
@@ -239,6 +248,6 @@ constructor(
     }
 
     companion object {
-        private const val METADATA_UPDATE_RETRIES = 3
+        private const val METADATA_UPDATE_ATTEMPTS = 4
     }
 }

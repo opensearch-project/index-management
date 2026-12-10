@@ -246,4 +246,59 @@ class RestStopTransformActionIT : TransformRestTestCase() {
             writer.join()
         }
     }
+
+    @Throws(Exception::class)
+    fun `test stopping a transform keeps a terminal status the runner writes during the stop`() {
+        val transform =
+            createTransform(
+                randomTransform()
+                    .copy(
+                        jobSchedule = IntervalSchedule(Instant.now(), 1, ChronoUnit.MINUTES),
+                        enabled = true,
+                        enabledAt = Instant.now(),
+                        metadataId = null,
+                        continuous = false,
+                    ),
+            )
+        updateTransformStartTime(transform)
+        val metadataId =
+            waitFor {
+                val updatedTransform = getTransform(transform.id)
+                assertEquals(TransformMetadata.Status.FINISHED, getTransformMetadata(updatedTransform.metadataId!!).status)
+                assertFalse(updatedTransform.enabled)
+                updatedTransform.metadataId!!
+            }
+        val metadataDoc = "$INDEX_MANAGEMENT_INDEX/_doc/$metadataId?routing=${transform.id}"
+        val metadataUpdate = "$INDEX_MANAGEMENT_INDEX/_update/$metadataId?routing=${transform.id}"
+        listOf(TransformMetadata.Status.FINISHED, TransformMetadata.Status.FAILED).forEach { terminal ->
+            repeat(30) {
+                adminClient().makeRequest(
+                    "POST", metadataUpdate,
+                    StringEntity("""{"doc":{"transform_metadata":{"status":"started"}}}""", ContentType.APPLICATION_JSON),
+                )
+                val doc = adminClient().makeRequest("GET", metadataDoc).asMap()
+                val runnerWrote = AtomicBoolean(false)
+                val delayMillis = randomIntBetween(0, 20).toLong()
+                val runner =
+                    Thread {
+                        Thread.sleep(delayMillis)
+                        try {
+                            adminClient().makeRequest(
+                                "POST", "$metadataUpdate&if_seq_no=${doc["_seq_no"]}&if_primary_term=${doc["_primary_term"]}",
+                                StringEntity("""{"doc":{"transform_metadata":{"status":"${terminal.type}"}}}""", ContentType.APPLICATION_JSON),
+                            )
+                            runnerWrote.set(true)
+                        } catch (e: ResponseException) {
+                            assertEquals(RestStatus.CONFLICT, e.response.restStatus())
+                        }
+                    }
+                runner.start()
+                val response = client().makeRequest("POST", "$TRANSFORM_BASE_URI/${transform.id}/_stop")
+                runner.join()
+                assertEquals(mapOf("acknowledged" to true), response.asMap())
+                val expected = if (runnerWrote.get()) terminal else TransformMetadata.Status.STOPPED
+                assertEquals("Stop overwrote the runner's $terminal", expected, getTransformMetadata(metadataId).status)
+            }
+        }
+    }
 }

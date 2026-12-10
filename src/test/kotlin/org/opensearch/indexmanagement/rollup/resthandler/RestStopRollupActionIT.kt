@@ -5,6 +5,8 @@
 
 package org.opensearch.indexmanagement.rollup.resthandler
 
+import org.apache.hc.core5.http.ContentType
+import org.apache.hc.core5.http.io.entity.StringEntity
 import org.opensearch.client.Request
 import org.opensearch.client.ResponseException
 import org.opensearch.common.settings.Settings
@@ -27,6 +29,7 @@ import org.opensearch.jobscheduler.spi.schedule.IntervalSchedule
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class RestStopRollupActionIT : RollupRestAPITestCase() {
     private val testName = javaClass.simpleName.lowercase(Locale.ROOT)
@@ -325,5 +328,62 @@ class RestStopRollupActionIT : RollupRestAPITestCase() {
         Thread.sleep(2000L)
         adminClient().performRequest(deleteISMIndexRequest)
         Thread.sleep(2000L)
+    }
+
+    @Throws(Exception::class)
+    fun `test stopping a rollup keeps a terminal status the runner writes during the stop`() {
+        val rollup =
+            createRollup(
+                randomRollup()
+                    .copy(
+                        continuous = false,
+                        jobSchedule = IntervalSchedule(Instant.now(), 1, ChronoUnit.MINUTES),
+                        enabled = true,
+                        jobEnabledTime = Instant.now(),
+                        metadataID = null,
+                    ),
+                rollupId = "$testName-terminal",
+            )
+        createRollupSourceIndex(rollup)
+        updateRollupStartTime(rollup)
+        val metadataId =
+            waitFor {
+                val updatedRollup = getRollup(rollup.id)
+                assertEquals(RollupMetadata.Status.FINISHED, getRollupMetadata(updatedRollup.metadataID!!).status)
+                assertFalse(updatedRollup.enabled)
+                updatedRollup.metadataID!!
+            }
+        val metadataDoc = "$INDEX_MANAGEMENT_INDEX/_doc/$metadataId?routing=${rollup.id}"
+        val metadataUpdate = "$INDEX_MANAGEMENT_INDEX/_update/$metadataId?routing=${rollup.id}"
+        listOf(RollupMetadata.Status.FINISHED, RollupMetadata.Status.FAILED).forEach { terminal ->
+            repeat(30) {
+                adminClient().makeRequest(
+                    "POST", metadataUpdate,
+                    StringEntity("""{"doc":{"rollup_metadata":{"status":"started"}}}""", ContentType.APPLICATION_JSON),
+                )
+                val doc = adminClient().makeRequest("GET", metadataDoc).asMap()
+                val runnerWrote = AtomicBoolean(false)
+                val delayMillis = randomIntBetween(0, 20).toLong()
+                val runner =
+                    Thread {
+                        Thread.sleep(delayMillis)
+                        try {
+                            adminClient().makeRequest(
+                                "POST", "$metadataUpdate&if_seq_no=${doc["_seq_no"]}&if_primary_term=${doc["_primary_term"]}",
+                                StringEntity("""{"doc":{"rollup_metadata":{"status":"${terminal.type}"}}}""", ContentType.APPLICATION_JSON),
+                            )
+                            runnerWrote.set(true)
+                        } catch (e: ResponseException) {
+                            assertEquals(RestStatus.CONFLICT, e.response.restStatus())
+                        }
+                    }
+                runner.start()
+                val response = client().makeRequest("POST", "$ROLLUP_JOBS_BASE_URI/${rollup.id}/_stop")
+                runner.join()
+                assertEquals(mapOf("acknowledged" to true), response.asMap())
+                val expected = if (runnerWrote.get()) terminal else RollupMetadata.Status.STOPPED
+                assertEquals("Stop overwrote the runner's $terminal", expected, getRollupMetadata(metadataId).status)
+            }
+        }
     }
 }
