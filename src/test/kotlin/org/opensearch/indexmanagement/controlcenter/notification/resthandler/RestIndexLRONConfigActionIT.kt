@@ -16,6 +16,7 @@ import org.opensearch.core.rest.RestStatus
 import org.opensearch.indexmanagement.IndexManagementPlugin
 import org.opensearch.indexmanagement.common.model.notification.Channel
 import org.opensearch.indexmanagement.controlcenter.notification.getResourceURI
+import org.opensearch.indexmanagement.controlcenter.notification.lronTestChannelIds
 import org.opensearch.indexmanagement.controlcenter.notification.model.LRONConfig
 import org.opensearch.indexmanagement.controlcenter.notification.nodeIdsInRestIT
 import org.opensearch.indexmanagement.controlcenter.notification.randomLRONCondition
@@ -74,6 +75,33 @@ class RestIndexLRONConfigActionIT : LRONConfigRestTestCase() {
         } catch (e: ResponseException) {
             assertEquals("Unexpected status", RestStatus.BAD_REQUEST, e.response.restStatus())
             assertTrue("The missing channel is not named: ${e.message}", e.message!!.contains("missing-lron-channel"))
+        }
+        // nothing was stored
+        try {
+            client().makeRequest("GET", getResourceURI(lronConfig.taskId, lronConfig.actionName))
+            fail("Expected 404 NOT_FOUND")
+        } catch (e: ResponseException) {
+            assertEquals("Unexpected status", RestStatus.NOT_FOUND, e.response.restStatus())
+        }
+    }
+
+    // The channels are looked up with one call, and a rejected config names exactly the channels that are missing
+    fun `test creating LRONConfig with an existing and a missing channel names only the missing one`() {
+        val existingChannelId = lronTestChannelIds.first()
+        val lronConfig =
+            randomLRONConfig(
+                // only an enabled config is checked
+                lronCondition = randomLRONCondition(success = true),
+                taskId = randomTaskId(nodeId = nodeIdsInRestIT.random()),
+                channels = listOf(Channel(existingChannelId), Channel("missing-lron-channel")),
+            )
+        try {
+            createLRONConfig(lronConfig)
+            fail("Expected 400 BAD_REQUEST")
+        } catch (e: ResponseException) {
+            assertEquals("Unexpected status", RestStatus.BAD_REQUEST, e.response.restStatus())
+            assertTrue("The missing channel is not named: ${e.message}", e.message!!.contains("missing-lron-channel"))
+            assertFalse("The existing channel must not be named: ${e.message}", e.message!!.contains(existingChannelId))
         }
         // nothing was stored
         try {
