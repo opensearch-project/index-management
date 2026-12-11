@@ -491,7 +491,16 @@ abstract class IndexStateManagementRestTestCase : IndexManagementRestTestCase() 
                 if (e.response.restStatus() == RestStatus.NOT_FOUND) return false
                 throw e
             }
-        return (response.asMap()["_source"] as Map<String, Any>)["released"] != true
+        val source = response.asMap()["_source"] as Map<String, Any>
+        val lock =
+            LockModel(
+                INDEX_MANAGEMENT_INDEX,
+                job.id,
+                Instant.ofEpochSecond((source[LockModel.LOCK_TIME] as Number).toLong()),
+                (source[LockModel.LOCK_DURATION] as Number).toLong(),
+                source[LockModel.RELEASED] == true,
+            )
+        return !lock.isReleased && !lock.isExpired
     }
 
     protected fun updateManagedIndexConfigStartTime(update: ManagedIndexConfig, desiredStartTimeMillis: Long? = null, retryOnConflict: Int = 0) {
