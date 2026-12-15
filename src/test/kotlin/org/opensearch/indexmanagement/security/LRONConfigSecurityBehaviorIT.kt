@@ -15,6 +15,7 @@ import org.opensearch.indexmanagement.DELETE_LRON_CONFIG
 import org.opensearch.indexmanagement.GET_LRON_CONFIG
 import org.opensearch.indexmanagement.INDEX_LRON_CONFIG
 import org.opensearch.indexmanagement.IndexManagementPlugin
+import org.opensearch.indexmanagement.controlcenter.notification.createLRONTestChannels
 import org.opensearch.indexmanagement.controlcenter.notification.getResourceURI
 import org.opensearch.indexmanagement.controlcenter.notification.initNodeIdsInRestIT
 import org.opensearch.indexmanagement.controlcenter.notification.nodeIdsInRestIT
@@ -35,6 +36,8 @@ class LRONConfigSecurityBehaviorIT : SecurityRestTestCase() {
     @Before
     fun setupUsersAndRoles() {
         initNodeIdsInRestIT(client())
+        // a LRONConfig is rejected when one of its channels does not exist
+        createLRONTestChannels(client())
         // Init super user
         val helpdeskClusterPermissions =
             listOf(
