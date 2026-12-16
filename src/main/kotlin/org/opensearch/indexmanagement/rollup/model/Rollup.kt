@@ -440,8 +440,8 @@ data class Rollup(
     }
 }
 
-// Job Scheduler keeps initialStartTime private, and getStartTime() returns it plus the schedule delay:
-// https://github.com/opensearch-project/job-scheduler/blob/14106a2c/spi/src/main/java/org/opensearch/jobscheduler/spi/schedule/IntervalSchedule.java#L75-L93
+// Every IntervalSchedule constructor sets startTime to the given start time plus the schedule delay.
+// Job Scheduler has no getter for the given start time, so subtract the delay to get it back.
 private fun IntervalSchedule.initialStartTime(): Instant? = startTime?.minusMillis(delay ?: 0)
 
 sealed class RollupJobValidationResult {
