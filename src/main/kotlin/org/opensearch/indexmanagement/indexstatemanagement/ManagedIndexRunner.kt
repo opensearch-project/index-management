@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -105,11 +106,14 @@ import org.opensearch.indexmanagement.spi.indexstatemanagement.model.PolicyRetry
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.StateMetaData
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.StepContext
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.StepMetaData
+import org.opensearch.indexmanagement.util.releaseLockForScheduledJob
+import org.opensearch.jobscheduler.spi.JobDocVersion
 import org.opensearch.jobscheduler.spi.JobExecutionContext
 import org.opensearch.jobscheduler.spi.LockModel
 import org.opensearch.jobscheduler.spi.ScheduledJobParameter
 import org.opensearch.jobscheduler.spi.ScheduledJobRunner
 import org.opensearch.jobscheduler.spi.schedule.IntervalSchedule
+import org.opensearch.jobscheduler.spi.utils.LockService
 import org.opensearch.script.Script
 import org.opensearch.script.ScriptService
 import org.opensearch.script.TemplateScript
@@ -286,19 +290,41 @@ object ManagedIndexRunner :
                 return@launch
             }
 
-            // Attempt to acquire lock
-            val lock: LockModel? = context.lockService.suspendUntil { acquireLock(job, context, it) }
-            if (lock == null) {
-                logger.debug("Could not acquire lock [${lock?.lockId}] for ${job.index}")
-            } else {
-                runManagedIndexConfig(job, context)
-                // Release lock
-                val released: Boolean = context.lockService.suspendUntil { release(lock, it) }
-                if (!released) {
-                    logger.debug("Could not release lock [${lock.lockId}] for ${job.index}")
-                }
-            }
+            runWithLock(job, context)
         }
+    }
+
+    /** True while the cluster has nodes with different ISM versions: runs are paused until the upgrade is done. */
+    fun isExecutionPaused(): Boolean = skipExecFlag.flag
+
+    /**
+     * Runs the managed index job right away instead of waiting for the job scheduler, taking the same job lock a scheduled run takes.
+     * [lockService] is the one the job scheduler plugin takes its locks with.
+     *
+     * @return false when another run holds the job lock and nothing was executed
+     */
+    suspend fun runWithLock(job: ManagedIndexConfig, lockService: LockService): Boolean {
+        val context = JobExecutionContext(Instant.now(), JobDocVersion(job.primaryTerm, job.seqNo, 0L), lockService, INDEX_MANAGEMENT_INDEX, job.id)
+        return runWithLock(job, context)
+    }
+
+    /** @return false when another run holds the job lock and nothing was executed */
+    private suspend fun runWithLock(job: ManagedIndexConfig, context: JobExecutionContext): Boolean {
+        // Attempt to acquire lock
+        val lock: LockModel? = context.lockService.suspendUntil { acquireLock(job, context, it) }
+        if (lock == null) {
+            logger.debug("Could not acquire lock for ${job.index}, job ${job.id}")
+            return false
+        }
+
+        try {
+            runManagedIndexConfig(job, context)
+        } finally {
+            // Release lock, also when the run threw or was cancelled: the lock lasts an hour, so keeping it would block every run of the job.
+            // The helper logs a failure to release instead of throwing, which would hide why the run failed.
+            withContext(NonCancellable) { releaseLockForScheduledJob(context, lock) }
+        }
+        return true
     }
 
     @OptIn(DelicateCoroutinesApi::class)
