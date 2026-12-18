@@ -6,7 +6,7 @@ This document contains a list of maintainers in this repo. See [opensearch-proje
 
 | Maintainer            | GitHub ID                                             | Affiliation |
 |-----------------------|-------------------------------------------------------| ----------- |
-| Bowen Lan             | [bowenlan-amzn](https://github.com/bowenlan-amzn)     | Amazon      |
+| Bowen Lan             | [lanbowen23](https://github.com/lanbowen23)           | Amazon      |
 | Hailong Cui           | [Hailong-am](https://github.com/Hailong-am)           | Amazon      |
 | Kshitij Tandon | [tandonks](https://github.com/tandonks) | Amazon |
 | Shivansh Arora | [shiv0408](https://github.com/shiv0408) | Apple |
