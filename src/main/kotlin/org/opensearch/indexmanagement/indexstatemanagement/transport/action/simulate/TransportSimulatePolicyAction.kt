@@ -159,7 +159,7 @@ constructor(
                 )
 
             val currentAction: String? = if (isManaged) {
-                currentState.getActionToExecute(managedMetadata!!, indexMetadataProvider)?.type
+                currentState.getActionToExecute(managedMetadata!!, indexMetadataProvider, xContentRegistry)?.type
             } else {
                 currentState.actions.firstOrNull()?.type ?: TransitionsAction.name
             }
