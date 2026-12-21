@@ -60,6 +60,8 @@ import org.opensearch.indexmanagement.spi.indexstatemanagement.model.ManagedInde
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.PolicyRetryInfoMetaData
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.StateMetaData
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.StepMetaData
+import org.opensearch.jobscheduler.spi.LockModel
+import org.opensearch.jobscheduler.spi.utils.LockService
 import org.opensearch.script.ScriptService
 import org.opensearch.test.ClusterServiceUtils
 import org.opensearch.test.OpenSearchTestCase
@@ -620,5 +622,51 @@ class ManagedIndexRunnerTests : OpenSearchTestCase() {
         @Suppress("UNCHECKED_CAST")
         fun configSource(i: Int): Map<String, Any?> =
             XContentHelper.convertToMap(indexRequests[i].source(), false, XContentType.JSON).v2()[ManagedIndexConfig.MANAGED_INDEX_TYPE] as Map<String, Any?>
+    }
+
+    private fun lockServiceHolding(lock: LockModel?): LockService {
+        val lockService: LockService = mock()
+        doAnswer {
+            @Suppress("UNCHECKED_CAST")
+            (it.arguments[2] as ActionListener<LockModel?>).onResponse(lock)
+            null
+        }.whenever(lockService).acquireLock(any(), any(), any())
+        doAnswer {
+            @Suppress("UNCHECKED_CAST")
+            (it.arguments[1] as ActionListener<Boolean>).onResponse(true)
+            null
+        }.whenever(lockService).release(any(), any())
+        return lockService
+    }
+
+    fun `test run with lock releases the lock when the run throws`() {
+        // LockModel is final, so Mockito cannot mock it
+        val lockService = lockServiceHolding(LockModel(INDEX_MANAGEMENT_INDEX, "job-id", Instant.now(), 3600L, false))
+        // the first thing a run does is look at the cluster state
+        Mockito.doThrow(IllegalStateException("boom")).`when`(clusterService).state()
+
+        expectThrows(IllegalStateException::class.java) { runBlocking { runner.runWithLock(randomManagedIndexConfig(), lockService) } }
+
+        verify(lockService, times(1)).release(any(), any())
+    }
+
+    fun `test run with lock reports the failure of the run when releasing the lock fails too`() {
+        val lockService = lockServiceHolding(LockModel(INDEX_MANAGEMENT_INDEX, "job-id", Instant.now(), 3600L, false))
+        Mockito.doThrow(IllegalArgumentException("release failed")).`when`(lockService).release(any(), any())
+        Mockito.doThrow(IllegalStateException("boom")).`when`(clusterService).state()
+
+        val e = expectThrows(IllegalStateException::class.java) { runBlocking { runner.runWithLock(randomManagedIndexConfig(), lockService) } }
+
+        // the exception of the run, not the one of the release that came after it
+        assertEquals("boom", e.message)
+    }
+
+    fun `test run with lock reports a job that another run holds the lock of`() {
+        val lockService = lockServiceHolding(null)
+
+        val ran = runBlocking { runner.runWithLock(randomManagedIndexConfig(), lockService) }
+
+        assertFalse("Nothing may run while another run holds the lock", ran)
+        verify(lockService, never()).release(any(), any())
     }
 }

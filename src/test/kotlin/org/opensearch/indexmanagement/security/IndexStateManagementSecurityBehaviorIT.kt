@@ -7,6 +7,8 @@ package org.opensearch.indexmanagement.security
 
 import org.junit.After
 import org.junit.Before
+import org.opensearch.client.Request
+import org.opensearch.client.Response
 import org.opensearch.client.RestClient
 import org.opensearch.commons.rest.SecureRestClientBuilder
 import org.opensearch.core.rest.RestStatus
@@ -14,6 +16,7 @@ import org.opensearch.indexmanagement.ADD_POLICY
 import org.opensearch.indexmanagement.BULK_WRITE_INDEX
 import org.opensearch.indexmanagement.CREATE_INDEX
 import org.opensearch.indexmanagement.DELETE_POLICY
+import org.opensearch.indexmanagement.EXECUTE_MANAGED_INDEX
 import org.opensearch.indexmanagement.EXPLAIN_INDEX
 import org.opensearch.indexmanagement.EXPLAIN_ROLLUP
 import org.opensearch.indexmanagement.GET_INDEX_MAPPING
@@ -34,6 +37,7 @@ import org.opensearch.indexmanagement.indexstatemanagement.model.ISMTemplate
 import org.opensearch.indexmanagement.indexstatemanagement.model.Policy
 import org.opensearch.indexmanagement.indexstatemanagement.model.State
 import org.opensearch.indexmanagement.indexstatemanagement.randomErrorNotification
+import org.opensearch.indexmanagement.indexstatemanagement.resthandler.RestExecuteManagedIndexAction
 import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndexSettings
 import org.opensearch.indexmanagement.indexstatemanagement.step.rollup.AttemptCreateRollupJobStep
 import org.opensearch.indexmanagement.indexstatemanagement.step.rollup.WaitForRollupCompletionStep
@@ -48,6 +52,7 @@ import org.opensearch.indexmanagement.rollup.model.metric.Sum
 import org.opensearch.indexmanagement.rollup.model.metric.ValueCount
 import org.opensearch.indexmanagement.waitFor
 import org.opensearch.test.junit.annotations.TestLogging
+import org.opensearch.test.rest.OpenSearchRestTestCase
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Locale
@@ -73,6 +78,7 @@ class IndexStateManagementSecurityBehaviorIT : SecurityRestTestCase() {
                 WRITE_POLICY,
                 DELETE_POLICY,
                 ADD_POLICY,
+                EXECUTE_MANAGED_INDEX,
                 GET_POLICY,
                 GET_POLICIES,
                 EXPLAIN_INDEX,
@@ -216,6 +222,50 @@ class IndexStateManagementSecurityBehaviorIT : SecurityRestTestCase() {
         }
     }
 
+    fun `test execute managed index`() {
+        // a user without the privilege to execute a managed index
+        createTestUserWithRole(listOf(EXPLAIN_INDEX, GET_POLICY), listOf(GET_INDEX_MAPPING, SEARCH_INDEX))
+        testClient =
+            SecureRestClientBuilder(clusterHosts.toTypedArray(), isHttps(), testUser, password).setSocketTimeout(60000)
+                .setConnectionRequestTimeout(180000)
+                .build()
+
+        try {
+            val testPolicyJson = createReplicaCountTestPolicyRequest(10, AIRLINE_INDEX_PATTERN)
+            createPolicyJson(testPolicyJson, AIRLINE_POLICY, true, client())
+            client().makeRequest("PUT", "/$AIRLINE_INDEX")
+            // wait for the job document of the managed index
+            getExistingManagedIndexConfig(AIRLINE_INDEX)
+
+            executeManagedIndex(AIRLINE_INDEX, RestStatus.FORBIDDEN, testClient!!)
+            val response = OpenSearchRestTestCase.entityAsMap(executeManagedIndex(AIRLINE_INDEX, RestStatus.OK, superUserClient!!))
+            assertEquals("Unexpected response: $response", 1, response["updated_indices"])
+        } finally {
+            deleteIndexByName(AIRLINE_INDEX)
+        }
+    }
+
+    fun `test execute managed index needs the privilege on the index`() {
+        // the cluster privilege to execute, but not the privilege on the index that is needed to manage it
+        createTestUserWithRole(listOf(EXECUTE_MANAGED_INDEX), listOf(GET_INDEX_MAPPING, SEARCH_INDEX))
+        testClient =
+            SecureRestClientBuilder(clusterHosts.toTypedArray(), isHttps(), testUser, password).setSocketTimeout(60000)
+                .setConnectionRequestTimeout(180000)
+                .build()
+
+        try {
+            val testPolicyJson = createReplicaCountTestPolicyRequest(10, AIRLINE_INDEX_PATTERN)
+            createPolicyJson(testPolicyJson, AIRLINE_POLICY, true, client())
+            client().makeRequest("PUT", "/$AIRLINE_INDEX")
+            getExistingManagedIndexConfig(AIRLINE_INDEX)
+
+            executeManagedIndex(AIRLINE_INDEX, RestStatus.FORBIDDEN, testClient!!)
+            executeManagedIndex(AIRLINE_INDEX, RestStatus.OK, superUserClient!!)
+        } finally {
+            deleteIndexByName(AIRLINE_INDEX)
+        }
+    }
+
     fun `test delete policy`() {
         createTestUserWithRole(
             listOf(EXPLAIN_INDEX, GET_POLICY, EXPLAIN_INDEX),
@@ -241,6 +291,9 @@ class IndexStateManagementSecurityBehaviorIT : SecurityRestTestCase() {
             deleteIndexByName(AIRLINE_INDEX)
         }
     }
+
+    private fun executeManagedIndex(index: String, expectedStatus: RestStatus, client: RestClient): Response =
+        executeRequest(Request("POST", "${RestExecuteManagedIndexAction.EXECUTE_BASE_URI}/$index"), expectedStatus, client)
 
     private fun createTestUserWithRole(clusterPermissions: List<String>, indexPermissions: List<String>) {
         val testBackendRole = testRole + "_backend"
