@@ -1508,6 +1508,80 @@ class TransformRunnerIT : TransformRestTestCase() {
             }
     """.trimIndent()
 
+    @Suppress("UNCHECKED_CAST")
+    fun `test transform with a scripted metric that has no result for a group`() {
+        validateSourceIndex("transform-source-index")
+
+        val aggregatorFactories = AggregatorFactories.builder()
+        // only the trips with the flag Y have a result, the script returns null for the flag N
+        aggregatorFactories.addAggregator(
+            ScriptedMetricAggregationBuilder("revenue_of_flagged_trips")
+                .initScript(Script(ScriptType.INLINE, Script.DEFAULT_SCRIPT_LANG, "state.sum = null", emptyMap()))
+                .mapScript(
+                    Script(
+                        ScriptType.INLINE,
+                        Script.DEFAULT_SCRIPT_LANG,
+                        "if (doc[\"store_and_fwd_flag\"].value == \"Y\") { state.sum = (state.sum == null ? 0 : state.sum) + doc[\"total_amount\"].value }",
+                        emptyMap(),
+                    ),
+                )
+                .combineScript(Script(ScriptType.INLINE, Script.DEFAULT_SCRIPT_LANG, "return state.sum", emptyMap()))
+                .reduceScript(
+                    Script(
+                        ScriptType.INLINE,
+                        Script.DEFAULT_SCRIPT_LANG,
+                        "def total = null; for (s in states) { if (s != null) { total = (total == null ? 0 : total) + s } } return total",
+                        emptyMap(),
+                    ),
+                ),
+        )
+
+        val transform =
+            Transform(
+                id = "id_scripted_metric_without_result",
+                schemaVersion = 1L,
+                enabled = true,
+                enabledAt = Instant.now(),
+                updatedAt = Instant.now(),
+                jobSchedule = IntervalSchedule(Instant.now(), 1, ChronoUnit.MINUTES),
+                description = "test transform",
+                metadataId = null,
+                sourceIndex = "transform-source-index",
+                targetIndex = "transform-target-scripted-metric-without-result-index",
+                roles = emptyList(),
+                pageSize = 100,
+                groups =
+                listOf(
+                    Terms(sourceField = "store_and_fwd_flag", targetField = "flag"),
+                ),
+                aggregations = aggregatorFactories,
+            ).let { createTransform(it, it.id) }
+
+        updateTransformStartTime(transform)
+
+        waitFor {
+            val job = getTransform(transformId = transform.id)
+            assertNotNull("Transform job doesn't have metadata set", job.metadataId)
+            val transformMetadata = getTransformMetadata(job.metadataId!!)
+            assertEquals("Transform has not finished", TransformMetadata.Status.FINISHED, transformMetadata.status)
+        }
+
+        // the documents of the transform are not refreshed when the transform has finished
+        client().performRequest(Request("POST", "/${transform.targetIndex}/_refresh"))
+        val searchResponse =
+            client().makeRequest(
+                RestRequest.Method.POST.name, "/${transform.targetIndex}/_search", emptyMap(),
+                StringEntity("{\"size\": 10}", ContentType.APPLICATION_JSON),
+            )
+        val hits = (createParser(XContentType.JSON.xContent(), searchResponse.entity.content).map()["hits"] as Map<String, Any>)["hits"] as List<Map<String, Any>>
+        val docsByFlag = hits.map { it["_source"] as Map<String, Any?> }.associateBy { it["flag"] }
+
+        assertEquals("Expected one document per flag", setOf<Any?>("Y", "N"), docsByFlag.keys)
+        assertTrue("Expected the result of the scripted metric for the flag Y", (docsByFlag["Y"]!!["revenue_of_flagged_trips"] as Number).toDouble() > 0.0)
+        assertTrue("Expected the scripted metric to be written as null for the flag N", docsByFlag["N"]!!.containsKey("revenue_of_flagged_trips"))
+        assertNull("Expected no result of the scripted metric for the flag N", docsByFlag["N"]!!["revenue_of_flagged_trips"])
+    }
+
     private fun validateSourceIndex(indexName: String) {
         if (!indexExists(indexName)) {
             generateNYCTaxiData(indexName)
