@@ -18,6 +18,7 @@ import org.opensearch.action.index.IndexRequest
 import org.opensearch.action.support.IndicesOptions
 import org.opensearch.action.support.clustermanager.AcknowledgedResponse
 import org.opensearch.cluster.LocalNodeClusterManagerListener
+import org.opensearch.cluster.metadata.IndexMetadata
 import org.opensearch.cluster.service.ClusterService
 import org.opensearch.common.settings.Settings
 import org.opensearch.common.xcontent.XContentFactory
@@ -199,27 +200,13 @@ class IndexStateManagementHistory(
         )
     }
 
-    private fun getIndicesToDelete(clusterStateResponse: ClusterStateResponse): List<String> {
-        val indicesToDelete = mutableListOf<String>()
-        for (entry in clusterStateResponse.state.metadata.indices()) {
-            val indexMetaData = entry.value
-            val creationTime = indexMetaData.creationDate
-
-            if ((Instant.now().toEpochMilli() - creationTime) > historyRetentionPeriod.millis) {
-                val alias =
-                    indexMetaData.aliases.firstNotNullOfOrNull { alias ->
-                        IndexManagementIndices.HISTORY_WRITE_INDEX_ALIAS == alias.value.alias
-                    }
-                if (alias != null && historyEnabled) {
-                    // If index has write alias and history is enable, don't delete the index.
-                    continue
-                }
-
-                indicesToDelete.add(indexMetaData.index.name)
-            }
-        }
-        return indicesToDelete
-    }
+    private fun getIndicesToDelete(clusterStateResponse: ClusterStateResponse): List<String> =
+        getIndicesToDelete(
+            clusterStateResponse.state.metadata.indices().values,
+            Instant.now().toEpochMilli(),
+            historyRetentionPeriod.millis,
+            historyEnabled,
+        )
 
     @Suppress("SpreadOperator")
     private fun deleteAllOldHistoryIndices(indicesToDelete: List<String>) {
@@ -319,5 +306,32 @@ class IndexStateManagementHistory(
             .endObject()
         return IndexRequest(IndexManagementIndices.HISTORY_WRITE_INDEX_ALIAS)
             .source(builder)
+    }
+
+    companion object {
+        /**
+         * Returns the history indices older than [retentionMillis]. While history is enabled,
+         * the index that holds the history write alias is kept.
+         */
+        internal fun getIndicesToDelete(
+            indices: Collection<IndexMetadata>,
+            nowMillis: Long,
+            retentionMillis: Long,
+            historyEnabled: Boolean,
+        ): List<String> {
+            val indicesToDelete = mutableListOf<String>()
+            for (indexMetaData in indices) {
+                if ((nowMillis - indexMetaData.creationDate) > retentionMillis) {
+                    val hasWriteAlias = indexMetaData.aliases.containsKey(IndexManagementIndices.HISTORY_WRITE_INDEX_ALIAS)
+                    if (hasWriteAlias && historyEnabled) {
+                        // If index has write alias and history is enable, don't delete the index.
+                        continue
+                    }
+
+                    indicesToDelete.add(indexMetaData.index.name)
+                }
+            }
+            return indicesToDelete
+        }
     }
 }
