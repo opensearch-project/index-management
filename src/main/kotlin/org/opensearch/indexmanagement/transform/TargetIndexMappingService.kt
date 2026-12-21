@@ -234,9 +234,10 @@ object TargetIndexMappingService {
             val fullPath = parentPath?.plus(".")?.plus(targetIdxFieldName) ?: targetIdxFieldName
             // In the case of a date field used in aggregation - MIN, MAX or COUNT
             if (aggBuilder is ValuesSourceAggregationBuilder<*>) {
+                // a script-only aggregation (e.g. a ppl metric) has no field
                 val sourceIdxFieldName = aggBuilder.field()
 
-                val sourceFieldType = IndexUtils.getFieldFromMappings(sourceIdxFieldName, sourceIndexMapping)
+                val sourceFieldType = sourceIdxFieldName?.let { IndexUtils.getFieldFromMappings(it, sourceIndexMapping) }
                 // Consider only aggregations on date field type
                 if (!sourceFieldType.isNullOrEmpty() && sourceFieldType[TYPE] == "date") {
                     val dateTypeTargetMapping = mapOf("type" to "date", "format" to DEFAULT_DATE_FORMAT)
