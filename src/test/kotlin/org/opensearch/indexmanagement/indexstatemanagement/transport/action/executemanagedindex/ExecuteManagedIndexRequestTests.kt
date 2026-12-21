@@ -18,6 +18,15 @@ class ExecuteManagedIndexRequestTests : OpenSearchTestCase() {
         val sin = StreamInput.wrap(out.bytes().toBytesRef().bytes)
         val newReq = ExecuteManagedIndexRequest(sin)
         assertEquals("index1", newReq.index)
+        assertFalse(newReq.skipTransitionConditions)
+    }
+
+    fun `test skip transition conditions survives serialization`() {
+        val out = BytesStreamOutput()
+        ExecuteManagedIndexRequest("index1", skipTransitionConditions = true).writeTo(out)
+        val newReq = ExecuteManagedIndexRequest(StreamInput.wrap(out.bytes().toBytesRef().bytes))
+        assertEquals("index1", newReq.index)
+        assertTrue(newReq.skipTransitionConditions)
     }
 
     fun `test valid request passes validation`() {

@@ -6,12 +6,16 @@
 package org.opensearch.indexmanagement.indexstatemanagement.resthandler
 
 import org.opensearch.client.ResponseException
+import org.opensearch.common.unit.TimeValue
 import org.opensearch.core.rest.RestStatus
 import org.opensearch.indexmanagement.indexstatemanagement.IndexStateManagementRestTestCase
 import org.opensearch.indexmanagement.indexstatemanagement.action.DeleteAction
+import org.opensearch.indexmanagement.indexstatemanagement.model.Conditions
 import org.opensearch.indexmanagement.indexstatemanagement.model.Policy
 import org.opensearch.indexmanagement.indexstatemanagement.model.State
+import org.opensearch.indexmanagement.indexstatemanagement.model.Transition
 import org.opensearch.indexmanagement.indexstatemanagement.randomErrorNotification
+import org.opensearch.indexmanagement.indexstatemanagement.step.transition.AttemptTransitionStep
 import org.opensearch.indexmanagement.indexstatemanagement.util.FAILED_INDICES
 import org.opensearch.indexmanagement.indexstatemanagement.util.FAILURES
 import org.opensearch.indexmanagement.indexstatemanagement.util.UPDATED_INDICES
@@ -28,6 +32,11 @@ class RestExecuteManagedIndexActionIT : IndexStateManagementRestTestCase() {
     private fun execute(indexName: String) = client().makeRequest(
         RestRequest.Method.POST.toString(),
         "${RestExecuteManagedIndexAction.EXECUTE_BASE_URI}/$indexName",
+    )
+
+    private fun executeSkippingConditions(indexName: String) = client().makeRequest(
+        RestRequest.Method.POST.toString(),
+        "${RestExecuteManagedIndexAction.EXECUTE_BASE_URI}/$indexName?skip_transition_conditions=true",
     )
 
     private fun assertExecuted(indexName: String) {
@@ -101,5 +110,42 @@ class RestExecuteManagedIndexActionIT : IndexStateManagementRestTestCase() {
         // The second execution runs the delete action
         waitFor { assertExecuted(indexName) }
         waitFor { assertIndexDoesNotExist(indexName) }
+    }
+
+    fun `test skip_transition_conditions takes the transition although its condition is not met`() {
+        val indexName = "${testIndexName}_skip"
+        val policyID = "${testIndexName}_skip_policy"
+        // the index is minutes old, so the condition of the transition will not be met
+        val states = listOf(
+            State("StartState", listOf(), listOf(Transition("EndState", Conditions(indexAge = TimeValue.timeValueDays(30))))),
+            State("EndState", listOf(), listOf()),
+        )
+        val policy =
+            Policy(
+                id = policyID,
+                description = "$testIndexName description",
+                schemaVersion = 1L,
+                lastUpdatedTime = Instant.now().truncatedTo(ChronoUnit.MILLIS),
+                errorNotification = randomErrorNotification(),
+                defaultState = states[0].name,
+                states = states,
+            )
+        createPolicy(policy, policyID)
+        createIndex(indexName, policyID)
+        waitFor { assertIndexExists(indexName) }
+        getExistingManagedIndexConfig(indexName)
+
+        // The first execution initializes the managed index
+        waitFor { assertExecuted(indexName) }
+        waitFor { assertEquals(policyID, getExplainManagedIndexMetaData(indexName).policyID) }
+
+        // Without the flag the transition step runs and the condition is not met
+        waitFor { assertExecuted(indexName) }
+        waitFor { assertEquals(AttemptTransitionStep.getEvaluatingMessage(indexName), getExplainManagedIndexMetaData(indexName).info?.get("message")) }
+
+        // With the flag the same step takes the transition
+        val response = executeSkippingConditions(indexName).asMap()
+        assertEquals("Unexpected response: $response", 1, response[UPDATED_INDICES])
+        waitFor { assertEquals(AttemptTransitionStep.getSuccessMessage(indexName, "EndState"), getExplainManagedIndexMetaData(indexName).info?.get("message")) }
     }
 }

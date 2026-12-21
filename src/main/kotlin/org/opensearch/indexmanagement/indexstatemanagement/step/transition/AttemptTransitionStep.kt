@@ -50,6 +50,16 @@ class AttemptTransitionStep(private val action: TransitionsAction) : Step(name) 
                 return this
             }
 
+            if (action.skipConditions) {
+                // asked for by the execute API: the conditions, and what they need to be evaluated, are not looked at
+                val target = transitions.first().stateName
+                logger.info("$indexName skipping the transition conditions, transitioning to [$target]")
+                stateName = target
+                stepStatus = StepStatus.COMPLETED
+                info = mapOf("message" to getSuccessMessage(indexName, target))
+                return this
+            }
+
             val indexMetadata = clusterService.state().metadata().index(indexName)
             // Resolve the cluster-state UUID the same way ManagedIndexCoordinator and ManagedIndexRunner do,
             // via DefaultIndexMetadataService.getIndexUUID(). An extension can register a custom index UUID

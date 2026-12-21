@@ -74,16 +74,17 @@ data class State(
         managedIndexMetaData: ManagedIndexMetaData,
         indexMetadataProvider: IndexMetadataProvider,
         xContentRegistry: NamedXContentRegistry,
+        skipTransitionConditions: Boolean = false,
     ): Action? {
         var actionConfig: Action?
         val actionMetaData = managedIndexMetaData.actionMetaData
         // If we are transitioning to this state get the first action in the state
         // If the action/actionIndex are null it means we just initialized and should get the first action from the state
         if (managedIndexMetaData.transitionTo != null || actionMetaData == null) {
-            actionConfig = this.actions.firstOrNull() ?: TransitionsAction(this.transitions, indexMetadataProvider)
+            actionConfig = this.actions.firstOrNull() ?: TransitionsAction(this.transitions, indexMetadataProvider, skipTransitionConditions)
         } else if (actionMetaData.name == TransitionsAction.name) {
             // If the current action is transition and we do not have a transitionTo set then we should be in Transition
-            actionConfig = TransitionsAction(this.transitions, indexMetadataProvider)
+            actionConfig = TransitionsAction(this.transitions, indexMetadataProvider, skipTransitionConditions)
         } else {
             // Get the current actionConfig that is in the ManagedIndexMetaData
             actionConfig =
@@ -98,7 +99,8 @@ data class State(
             if (stepMetaData != null && stepMetaData.stepStatus == Step.StepStatus.COMPLETED) {
                 val action = actionConfig
                 if (action.isLastStep(stepMetaData.name)) {
-                    actionConfig = this.actions.getOrNull(actionMetaData.index + 1) ?: TransitionsAction(this.transitions, indexMetadataProvider)
+                    actionConfig = this.actions.getOrNull(actionMetaData.index + 1)
+                        ?: TransitionsAction(this.transitions, indexMetadataProvider, skipTransitionConditions)
                 }
             }
         }
