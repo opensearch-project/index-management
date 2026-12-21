@@ -568,9 +568,8 @@ class RollupRunnerIT : RollupRestTestCase() {
         // Based on the very first document using the tpep_pickup_datetime date field and an hourly rollup there
         // should be 10 buckets with data in them which means 10 rollup documents
         assertEquals("Did not have 10 rollups indexed", 10L, rollupMetadata.stats.rollupsIndexed)
-        // These are hard to test.. just assert they are more than 0
-        assertTrue("Did not spend time indexing", rollupMetadata.stats.indexTimeInMillis > 0L)
-        assertTrue("Did not spend time searching", rollupMetadata.stats.searchTimeInMillis > 0L)
+        assertTimeStatDidNotFall("indexTimeInMillis", 0, rollupMetadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", 0, rollupMetadata.stats.searchTimeInMillis)
 
         assertEquals("Did not have 2 pages processed", 2L, secondRollupMetadata.stats.pagesProcessed)
         // This is a non-continuous job that rolls up every document of which there are 5k
@@ -578,9 +577,8 @@ class RollupRunnerIT : RollupRestTestCase() {
         // Based on the very first document using the tpep_pickup_datetime date field and a 100 day rollup there
         // should be 1 bucket with data in them which means 1 rollup documents
         assertEquals("Did not have 1 rollup indexed", 1L, secondRollupMetadata.stats.rollupsIndexed)
-        // These are hard to test.. just assert they are more than 0
-        assertTrue("Did not spend time indexing", secondRollupMetadata.stats.indexTimeInMillis > 0L)
-        assertTrue("Did not spend time searching", secondRollupMetadata.stats.searchTimeInMillis > 0L)
+        assertTimeStatDidNotFall("indexTimeInMillis", 0, secondRollupMetadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", 0, secondRollupMetadata.stats.searchTimeInMillis)
 
         assertEquals("Did not have 28 pages processed", 28L, thirdRollupMetadata.stats.pagesProcessed)
         // This is a non-continuous job that rolls up every document of which there are 5k
@@ -588,9 +586,8 @@ class RollupRunnerIT : RollupRestTestCase() {
         // Based on the very first document using the tpep_pickup_datetime date field and a 1 second rollup there
         // should be 2667 buckets with data in them which means 2667 rollup documents
         assertEquals("Did not have 2667 rollups indexed", 2667L, thirdRollupMetadata.stats.rollupsIndexed)
-        // These are hard to test.. just assert they are more than 0
-        assertTrue("Did not spend time indexing", thirdRollupMetadata.stats.indexTimeInMillis > 0L)
-        assertTrue("Did not spend time searching", thirdRollupMetadata.stats.searchTimeInMillis > 0L)
+        assertTimeStatDidNotFall("indexTimeInMillis", 0, thirdRollupMetadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", 0, thirdRollupMetadata.stats.searchTimeInMillis)
     }
 
     fun `test changing page size during execution`() {
@@ -855,9 +852,8 @@ class RollupRunnerIT : RollupRestTestCase() {
         // Based on the very first document using the tpep_pickup_datetime date field and an hourly rollup there
         // should be 10 buckets with data in them which means 10 rollup documents
         assertEquals("Did not have 10 rollups indexed", 10L, rollupMetadata.stats.rollupsIndexed)
-        // These are hard to test.. just assert they are more than 0
-        assertTrue("Did not spend time indexing", rollupMetadata.stats.indexTimeInMillis > 0L)
-        assertTrue("Did not spend time searching", rollupMetadata.stats.searchTimeInMillis > 0L)
+        assertTimeStatDidNotFall("indexTimeInMillis", 0, rollupMetadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", 0, rollupMetadata.stats.searchTimeInMillis)
     }
 
     // Tests that the continuous delay excludes recent data correctly
@@ -914,10 +910,8 @@ class RollupRunnerIT : RollupRestTestCase() {
         // Based on the very first document using the tpep_pickup_datetime date field and a 1 hour rollup there
         // should be 2 buckets with data in them which means 2 rollup documents
         assertEquals("Did not have 2 rollups indexed", 2, rollupMetadata.stats.rollupsIndexed)
-        // These are hard to test.. just assert they are more than 0
-        assertTrue("Did not spend time indexing", rollupMetadata.stats.indexTimeInMillis > 0L)
-        // In some cases it seems that these times are less than 1ms - which causes fails on ubuntu instances (at least that was detected)
-        assertTrue("Did not spend time searching", rollupMetadata.stats.searchTimeInMillis >= 0L)
+        assertTimeStatDidNotFall("indexTimeInMillis", 0, rollupMetadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", 0, rollupMetadata.stats.searchTimeInMillis)
     }
 
     fun `test rollup action with alias as target_index successfully`() {

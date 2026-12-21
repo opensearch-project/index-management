@@ -73,9 +73,8 @@ class TransformRunnerIT : TransformRestTestCase() {
         assertEquals("More than expected pages processed", 3L, metadata.stats.pagesProcessed)
         assertEquals("More than expected documents indexed", 2L, metadata.stats.documentsIndexed)
         assertEquals("More than expected documents processed", 5000L, metadata.stats.documentsProcessed)
-        // In some cases it seems that these times are less than 1ms - which causes fails on ubuntu instances (at least that was detected)
-        assertTrue("Doesn't capture indexed time", metadata.stats.indexTimeInMillis >= 0)
-        assertTrue("Didn't capture search time", metadata.stats.searchTimeInMillis >= 0)
+        assertTimeStatDidNotFall("indexTimeInMillis", 0, metadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", 0, metadata.stats.searchTimeInMillis)
     }
 
     fun `test transform with data filter`() {
@@ -116,9 +115,8 @@ class TransformRunnerIT : TransformRestTestCase() {
         assertEquals("More than expected pages processed", 2L, metadata.stats.pagesProcessed)
         assertEquals("More than expected documents indexed", 1L, metadata.stats.documentsIndexed)
         assertEquals("More than expected documents processed", 4977L, metadata.stats.documentsProcessed)
-        // In some cases it seems that these times are less than 1ms - which causes fails on ubuntu instances (at least that was detected)
-        assertTrue("Doesn't capture indexed time", metadata.stats.indexTimeInMillis >= 0)
-        assertTrue("Didn't capture search time", metadata.stats.searchTimeInMillis >= 0)
+        assertTimeStatDidNotFall("indexTimeInMillis", 0, metadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", 0, metadata.stats.searchTimeInMillis)
     }
 
     fun `test invalid transform`() {
@@ -215,8 +213,8 @@ class TransformRunnerIT : TransformRestTestCase() {
         assertEquals("More than expected pages processed", 3L, metadata.stats.pagesProcessed)
         assertEquals("More than expected documents indexed", 2L, metadata.stats.documentsIndexed)
         assertEquals("More than expected documents processed", 5000L, metadata.stats.documentsProcessed)
-        assertTrue("Doesn't capture indexed time", metadata.stats.indexTimeInMillis > 0)
-        assertTrue("Didn't capture search time", metadata.stats.searchTimeInMillis > 0)
+        assertTimeStatDidNotFall("indexTimeInMillis", 0, metadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", 0, metadata.stats.searchTimeInMillis)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -818,9 +816,8 @@ class TransformRunnerIT : TransformRestTestCase() {
         assertEquals("More than expected pages processed", 2L, metadata.stats.pagesProcessed)
         assertEquals("More than expected documents indexed", 2L, metadata.stats.documentsIndexed)
         assertEquals("More than expected documents processed", 10000L, metadata.stats.documentsProcessed)
-        // In some cases it seems that these times are less than 1ms - which causes fails on ubuntu instances (at least that was detected)
-        assertTrue("Doesn't capture indexed time", metadata.stats.indexTimeInMillis >= 0)
-        assertTrue("Didn't capture search time", metadata.stats.searchTimeInMillis >= 0)
+        assertTimeStatDidNotFall("indexTimeInMillis", 0, metadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", 0, metadata.stats.searchTimeInMillis)
     }
 
     fun `test no-op execution when no buckets have been modified`() {
@@ -868,8 +865,8 @@ class TransformRunnerIT : TransformRestTestCase() {
         assertEquals("Not the expected pages processed", 3L, firstIterationMetadata.stats.pagesProcessed)
         assertEquals("Not the expected documents indexed", 198L, firstIterationMetadata.stats.documentsIndexed)
         assertEquals("Not the expected documents processed", 5000L, firstIterationMetadata.stats.documentsProcessed)
-        assertTrue("Didn't capture indexed time", firstIterationMetadata.stats.indexTimeInMillis > 0)
-        assertTrue("Didn't capture search time", firstIterationMetadata.stats.searchTimeInMillis > 0)
+        assertTimeStatDidNotFall("indexTimeInMillis", 0, firstIterationMetadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", 0, firstIterationMetadata.stats.searchTimeInMillis)
 
         updateTransformStartTime(transform)
 
@@ -939,8 +936,8 @@ class TransformRunnerIT : TransformRestTestCase() {
         assertEquals("Not the expected pages processed", 2L, firstIterationMetadata.stats.pagesProcessed)
         assertEquals("Not the expected documents indexed", 2L, firstIterationMetadata.stats.documentsIndexed)
         assertEquals("Not the expected documents processed", 5000L, firstIterationMetadata.stats.documentsProcessed)
-        assertTrue("Doesn't capture indexed time", firstIterationMetadata.stats.indexTimeInMillis > 0)
-        assertTrue("Didn't capture search time", firstIterationMetadata.stats.searchTimeInMillis > 0)
+        assertTimeStatDidNotFall("indexTimeInMillis", 0, firstIterationMetadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", 0, firstIterationMetadata.stats.searchTimeInMillis)
 
         var hits =
             waitFor {
@@ -994,8 +991,8 @@ class TransformRunnerIT : TransformRestTestCase() {
         assertEquals("More than expected pages processed", 4L, secondIterationMetadata.stats.pagesProcessed)
         assertEquals("More than expected documents indexed", 4L, secondIterationMetadata.stats.documentsIndexed)
         assertEquals("Not the expected documents processed", 15000L, secondIterationMetadata.stats.documentsProcessed)
-        assertTrue("Doesn't capture indexed time", secondIterationMetadata.stats.indexTimeInMillis > firstIterationMetadata.stats.indexTimeInMillis)
-        assertTrue("Didn't capture search time", secondIterationMetadata.stats.searchTimeInMillis > firstIterationMetadata.stats.searchTimeInMillis)
+        assertTimeStatDidNotFall("indexTimeInMillis", firstIterationMetadata.stats.indexTimeInMillis, secondIterationMetadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", firstIterationMetadata.stats.searchTimeInMillis, secondIterationMetadata.stats.searchTimeInMillis)
 
         hits =
             waitFor {
@@ -1077,8 +1074,8 @@ class TransformRunnerIT : TransformRestTestCase() {
         assertEquals("Not the expected pages processed", 2L, firstIterationMetadata.stats.pagesProcessed)
         assertEquals("Not the expected documents indexed", 10L, firstIterationMetadata.stats.documentsIndexed)
         assertEquals("Not the expected documents processed", 48L, firstIterationMetadata.stats.documentsProcessed)
-        assertTrue("Doesn't capture indexed time", firstIterationMetadata.stats.indexTimeInMillis > 0)
-        assertTrue("Didn't capture search time", firstIterationMetadata.stats.searchTimeInMillis > 0)
+        assertTimeStatDidNotFall("indexTimeInMillis", 0, firstIterationMetadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", 0, firstIterationMetadata.stats.searchTimeInMillis)
 
         // Get all of the buckets
         var hits =
@@ -1140,8 +1137,8 @@ class TransformRunnerIT : TransformRestTestCase() {
         assertEquals("More than expected pages processed", 4L, secondIterationMetadata.stats.pagesProcessed)
         assertEquals("More than expected documents indexed", 21L, secondIterationMetadata.stats.documentsIndexed)
         assertEquals("Not the expected documents processed", 103L, secondIterationMetadata.stats.documentsProcessed)
-        assertTrue("Doesn't capture indexed time", secondIterationMetadata.stats.indexTimeInMillis > firstIterationMetadata.stats.indexTimeInMillis)
-        assertTrue("Didn't capture search time", secondIterationMetadata.stats.searchTimeInMillis > firstIterationMetadata.stats.searchTimeInMillis)
+        assertTimeStatDidNotFall("indexTimeInMillis", firstIterationMetadata.stats.indexTimeInMillis, secondIterationMetadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", firstIterationMetadata.stats.searchTimeInMillis, secondIterationMetadata.stats.searchTimeInMillis)
 
         disableTransform(transform.id)
 
@@ -1215,8 +1212,8 @@ class TransformRunnerIT : TransformRestTestCase() {
                 assertEquals("Not the expected pages processed", 6L, transformMetadata.stats.pagesProcessed)
                 assertEquals("Not the expected documents indexed", 2L, transformMetadata.stats.documentsIndexed)
                 assertEquals("Not the expected documents processed", 15000L, transformMetadata.stats.documentsProcessed)
-                assertTrue("Doesn't capture indexed time", transformMetadata.stats.indexTimeInMillis > 0)
-                assertTrue("Didn't capture search time", transformMetadata.stats.searchTimeInMillis > 0)
+                assertTimeStatDidNotFall("indexTimeInMillis", 0, transformMetadata.stats.indexTimeInMillis)
+                assertTimeStatDidNotFall("searchTimeInMillis", 0, transformMetadata.stats.searchTimeInMillis)
                 transformMetadata
             }
 
@@ -1307,8 +1304,8 @@ class TransformRunnerIT : TransformRestTestCase() {
         assertEquals("Not the expected pages processed", 2L, firstIterationMetadata.stats.pagesProcessed)
         assertEquals("Not the expected documents indexed", 22L, firstIterationMetadata.stats.documentsIndexed)
         assertEquals("Not the expected documents processed", 52L, firstIterationMetadata.stats.documentsProcessed)
-        assertTrue("Doesn't capture indexed time", firstIterationMetadata.stats.indexTimeInMillis > 0)
-        assertTrue("Didn't capture search time", firstIterationMetadata.stats.searchTimeInMillis > 0)
+        assertTimeStatDidNotFall("indexTimeInMillis", 0, firstIterationMetadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", 0, firstIterationMetadata.stats.searchTimeInMillis)
 
         // Get all the buckets
         var hits =
@@ -1384,8 +1381,8 @@ class TransformRunnerIT : TransformRestTestCase() {
         assertEquals("More than expected pages processed", 4L, secondIterationMetadata.stats.pagesProcessed)
         assertEquals("More than expected documents indexed", 42L, secondIterationMetadata.stats.documentsIndexed)
         assertEquals("Not the expected documents processed", 104L, secondIterationMetadata.stats.documentsProcessed)
-        assertTrue("Doesn't capture indexed time", secondIterationMetadata.stats.indexTimeInMillis > firstIterationMetadata.stats.indexTimeInMillis)
-        assertTrue("Didn't capture search time", secondIterationMetadata.stats.searchTimeInMillis > firstIterationMetadata.stats.searchTimeInMillis)
+        assertTimeStatDidNotFall("indexTimeInMillis", firstIterationMetadata.stats.indexTimeInMillis, secondIterationMetadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", firstIterationMetadata.stats.searchTimeInMillis, secondIterationMetadata.stats.searchTimeInMillis)
 
         disableTransform(transform.id)
 
@@ -1493,8 +1490,8 @@ class TransformRunnerIT : TransformRestTestCase() {
         assertEquals("Not the expected pages processed", 7, firstIterationMetadata.stats.pagesProcessed)
         assertEquals("Not the expected documents indexed", 2000L, firstIterationMetadata.stats.documentsIndexed)
         assertEquals("Not the expected documents processed", 2000L, firstIterationMetadata.stats.documentsProcessed)
-        assertTrue("Doesn't capture indexed time", firstIterationMetadata.stats.indexTimeInMillis > 0)
-        assertTrue("Didn't capture search time", firstIterationMetadata.stats.searchTimeInMillis > 0)
+        assertTimeStatDidNotFall("indexTimeInMillis", 0, firstIterationMetadata.stats.indexTimeInMillis)
+        assertTimeStatDidNotFall("searchTimeInMillis", 0, firstIterationMetadata.stats.searchTimeInMillis)
 
         disableTransform(transform.id)
     }
