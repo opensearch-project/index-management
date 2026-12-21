@@ -30,6 +30,7 @@ import org.opensearch.indexmanagement.transform.model.TransformMetadata
 import org.opensearch.indexmanagement.util._ID
 import org.opensearch.indexmanagement.util._PRIMARY_TERM
 import org.opensearch.indexmanagement.util._SEQ_NO
+import org.opensearch.indexmanagement.waitFor
 import org.opensearch.search.SearchModule
 
 abstract class TransformRestTestCase : IndexManagementRestTestCase() {
@@ -83,13 +84,16 @@ abstract class TransformRestTestCase : IndexManagementRestTestCase() {
     }
 
     protected fun disableTransform(transformId: String) {
+        // Stop returns 409 when the runner writes the metadata during the stop. A new stop reads the metadata again.
         val response =
-            client()
-                .makeRequest(
-                    "POST",
-                    "$TRANSFORM_BASE_URI/$transformId/_stop",
-                    emptyMap(),
-                )
+            waitFor {
+                client()
+                    .makeRequest(
+                        "POST",
+                        "$TRANSFORM_BASE_URI/$transformId/_stop",
+                        emptyMap(),
+                    )
+            }
         assertEquals("Unable to disable transform $transformId", RestStatus.OK, response.restStatus())
     }
 
