@@ -8,6 +8,7 @@ package org.opensearch.indexmanagement.rollup.model
 import org.opensearch.common.xcontent.LoggingDeprecationHandler
 import org.opensearch.common.xcontent.XContentType
 import org.opensearch.core.xcontent.XContentParser
+import org.opensearch.index.seqno.SequenceNumbers
 import org.opensearch.indexmanagement.common.model.dimension.Dimension
 import org.opensearch.indexmanagement.indexstatemanagement.util.XCONTENT_WITHOUT_TYPE
 import org.opensearch.indexmanagement.opensearchapi.parseWithType
@@ -26,7 +27,10 @@ import org.opensearch.indexmanagement.rollup.randomSum
 import org.opensearch.indexmanagement.rollup.randomTerms
 import org.opensearch.indexmanagement.rollup.randomValueCount
 import org.opensearch.indexmanagement.rollup.toJsonString
+import org.opensearch.jobscheduler.spi.schedule.IntervalSchedule
 import org.opensearch.test.OpenSearchTestCase
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import kotlin.test.assertFailsWith
 
 class XContentTests : OpenSearchTestCase() {
@@ -127,6 +131,60 @@ class XContentTests : OpenSearchTestCase() {
         val parsedRollup = Rollup.parse(parser(rollupString), rollup.id, rollup.seqNo, rollup.primaryTerm)
         // roles are deprecated and not populated in toXContent and parsed as part of parse
         assertEquals("Round tripping Rollup without type doesn't work", rollup.copy(roles = listOf()), parsedRollup)
+    }
+
+    fun `test parsing a new continuous rollup applies the delay to the start time once`() {
+        val startTime = Instant.now().truncatedTo(ChronoUnit.MILLIS)
+        val delay = randomLongBetween(1, 60000000)
+        val rollup =
+            randomRollup().copy(
+                seqNo = SequenceNumbers.UNASSIGNED_SEQ_NO,
+                primaryTerm = SequenceNumbers.UNASSIGNED_PRIMARY_TERM,
+                continuous = true,
+                delay = delay,
+                jobSchedule = IntervalSchedule(startTime, 1, ChronoUnit.MINUTES),
+            )
+        val parsedRollup = Rollup.parse(parser(rollup.toJsonString(XCONTENT_WITHOUT_TYPE)), rollup.id, rollup.seqNo, rollup.primaryTerm)
+        assertEquals(startTime.plusMillis(delay), (parsedRollup.schedule as IntervalSchedule).startTime)
+    }
+
+    fun `test parsing a new continuous rollup replaces the schedule delay with the rollup delay`() {
+        val startTime = Instant.now().truncatedTo(ChronoUnit.MILLIS)
+        val scheduleDelay = randomLongBetween(1, 60000000)
+        for (rollupDelay in listOf(null, randomLongBetween(1, 60000000))) {
+            val rollup =
+                randomRollup().copy(
+                    seqNo = SequenceNumbers.UNASSIGNED_SEQ_NO,
+                    primaryTerm = SequenceNumbers.UNASSIGNED_PRIMARY_TERM,
+                    continuous = true,
+                    delay = rollupDelay,
+                    jobSchedule = IntervalSchedule(startTime, 1, ChronoUnit.MINUTES),
+                )
+            val schedule = """"schedule":{"interval":{"start_time":${startTime.toEpochMilli()},"period":1,"unit":"Minutes","schedule_delay":$scheduleDelay}}"""
+            val rollupString = rollup.toJsonString(XCONTENT_WITHOUT_TYPE).replace(Regex(""""schedule":\{"interval":\{[^}]*\}\}"""), schedule)
+            assertTrue("Test input has no schedule delay", rollupString.contains(schedule))
+            val parsedRollup = Rollup.parse(parser(rollupString), rollup.id, rollup.seqNo, rollup.primaryTerm)
+            assertEquals(startTime.plusMillis(rollupDelay ?: 0), (parsedRollup.schedule as IntervalSchedule).startTime)
+        }
+    }
+
+    fun `test parsing a new rollup without a schedule start time starts it now`() {
+        val rollup =
+            randomRollup().copy(
+                seqNo = SequenceNumbers.UNASSIGNED_SEQ_NO,
+                primaryTerm = SequenceNumbers.UNASSIGNED_PRIMARY_TERM,
+                continuous = false,
+                delay = null,
+                jobSchedule = IntervalSchedule(Instant.now(), 1, ChronoUnit.MINUTES),
+            )
+        val rollupString = rollup.toJsonString(XCONTENT_WITHOUT_TYPE).replace(Regex(""""start_time":\d+,?"""), "")
+        assertFalse("Test input still has a schedule start time", rollupString.contains("start_time"))
+        val before = Instant.now()
+        val parsedRollup = Rollup.parse(parser(rollupString), rollup.id, rollup.seqNo, rollup.primaryTerm)
+        val after = Instant.now()
+        val startTime = requireNotNull((parsedRollup.schedule as IntervalSchedule).startTime)
+        assertFalse(startTime.isBefore(before))
+        assertFalse(startTime.isAfter(after))
     }
 
     fun `test rollup parsing with target index settings`() {

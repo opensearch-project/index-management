@@ -79,7 +79,7 @@ data class Rollup(
 
                     is IntervalSchedule -> {
                         val intervalSchedule = jobSchedule as IntervalSchedule
-                        IntervalSchedule(intervalSchedule.startTime, intervalSchedule.interval, intervalSchedule.unit, delay ?: 0)
+                        IntervalSchedule(intervalSchedule.initialStartTime(), intervalSchedule.interval, intervalSchedule.unit, delay ?: 0)
                     }
 
                     else -> jobSchedule
@@ -410,7 +410,7 @@ data class Rollup(
             // TODO: Make startTime public in Job Scheduler so we can just directly check the value
             if (seqNo == SequenceNumbers.UNASSIGNED_SEQ_NO || primaryTerm == SequenceNumbers.UNASSIGNED_PRIMARY_TERM) {
                 if (schedule is IntervalSchedule) {
-                    schedule = IntervalSchedule(schedule.startTime ?: Instant.now(), schedule.interval, schedule.unit, schedule.delay ?: 0)
+                    schedule = IntervalSchedule(schedule.initialStartTime() ?: Instant.now(), schedule.interval, schedule.unit, schedule.delay ?: 0)
                 }
             }
 
@@ -439,6 +439,10 @@ data class Rollup(
         }
     }
 }
+
+// Every IntervalSchedule constructor sets startTime to the given start time plus the schedule delay.
+// Job Scheduler has no getter for the given start time, so subtract the delay to get it back.
+private fun IntervalSchedule.initialStartTime(): Instant? = startTime?.minusMillis(delay ?: 0)
 
 sealed class RollupJobValidationResult {
     object Valid : RollupJobValidationResult()
