@@ -67,6 +67,22 @@ class RestExecuteManagedIndexActionTests : OpenSearchTestCase() {
         assertEquals("my-index", client.captured?.index)
     }
 
+    fun `test conditions are not skipped by default`() {
+        val client = CapturingClient()
+
+        handle(mapOf("index" to "my-index"), client)
+
+        assertEquals(false, client.captured?.skipTransitionConditions)
+    }
+
+    fun `test skip_transition_conditions goes into the request`() {
+        val client = CapturingClient()
+
+        handle(mapOf("index" to "my-index", "skip_transition_conditions" to "true"), client)
+
+        assertEquals(true, client.captured?.skipTransitionConditions)
+    }
+
     fun `test a missing index is rejected`() {
         expectThrows(IllegalArgumentException::class.java) { handle(emptyMap(), CapturingClient()) }
     }

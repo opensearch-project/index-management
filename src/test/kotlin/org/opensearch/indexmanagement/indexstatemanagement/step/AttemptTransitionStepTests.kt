@@ -288,6 +288,67 @@ class AttemptTransitionStepTests : OpenSearchTestCase() {
         }
     }
 
+    // A step run with the stats of the index failing, so a step that looks at a doc count condition does not get through
+    private fun runTransitionStep(transitions: List<Transition>, skipConditions: Boolean): ManagedIndexMetaData {
+        whenever(indexMetadata.creationDate).doReturn(Instant.now().toEpochMilli())
+        whenever(statsResponse.status).doReturn(RestStatus.INTERNAL_SERVER_ERROR)
+        whenever(statsResponse.shardFailures).doReturn(IndicesStatsResponse.EMPTY)
+        val client = getClient(getAdminClient(getIndicesAdminClient(statsResponse, null)))
+        val indexMetadataProvider = IndexMetadataProvider(settings, client, clusterService, mutableMapOf(DEFAULT_INDEX_TYPE to DefaultIndexMetadataService()))
+        val managedIndexMetadata = ManagedIndexMetaData(
+            indexName, indexUUID, "policy_id", null, null, null, null, null, null, null,
+            ActionMetaData("transition", Instant.now().toEpochMilli(), 0, false, 1, null, null), null, null, null,
+        )
+        val step = AttemptTransitionStep(TransitionsAction(transitions, indexMetadataProvider, skipConditions))
+        runBlocking {
+            step.preExecute(logger, StepContext(managedIndexMetadata, clusterService, client, null, null, scriptService, settings, lockService)).execute()
+        }
+        return step.getUpdatedManagedIndexMetadata(managedIndexMetadata)
+    }
+
+    fun `test conditions are evaluated by default`() {
+        val updated = runTransitionStep(listOf(Transition("some_state", Conditions(indexAge = TimeValue.timeValueDays(30)))), skipConditions = false)
+
+        assertEquals(Step.StepStatus.CONDITION_NOT_MET, updated.stepMetaData?.stepStatus)
+        assertNull(updated.transitionTo)
+    }
+
+    fun `test skipping the conditions takes the transition although its condition is not met`() {
+        val updated = runTransitionStep(listOf(Transition("some_state", Conditions(indexAge = TimeValue.timeValueDays(30)))), skipConditions = true)
+
+        assertEquals(Step.StepStatus.COMPLETED, updated.stepMetaData?.stepStatus)
+        assertEquals("some_state", updated.transitionTo)
+        assertEquals(AttemptTransitionStep.getSuccessMessage(indexName, "some_state"), updated.info!!["message"])
+    }
+
+    fun `test skipping the conditions takes the first transition`() {
+        val transitions = listOf(
+            Transition("first_state", Conditions(indexAge = TimeValue.timeValueDays(30))),
+            Transition("second_state", null),
+        )
+
+        assertEquals("second_state", runTransitionStep(transitions, skipConditions = false).transitionTo)
+        assertEquals("first_state", runTransitionStep(transitions, skipConditions = true).transitionTo)
+    }
+
+    fun `test skipping the conditions does not need what they are evaluated with`() {
+        // neither the stats of the index (they fail here) nor a rollover date (the index never rolled over) are needed
+        val withDocCount = runTransitionStep(listOf(Transition("some_state", Conditions(docCount = 5L))), skipConditions = true)
+        val withRolloverAge = runTransitionStep(listOf(Transition("some_state", Conditions(rolloverAge = TimeValue.timeValueDays(15)))), skipConditions = true)
+
+        assertEquals(Step.StepStatus.COMPLETED, withDocCount.stepMetaData?.stepStatus)
+        assertEquals("some_state", withDocCount.transitionTo)
+        assertEquals(Step.StepStatus.COMPLETED, withRolloverAge.stepMetaData?.stepStatus)
+        assertEquals("some_state", withRolloverAge.transitionTo)
+    }
+
+    fun `test skipping the conditions of a state without transitions still completes the policy`() {
+        val updated = runTransitionStep(emptyList(), skipConditions = true)
+
+        assertTrue(updated.policyCompleted == true)
+        assertNull(updated.transitionTo)
+    }
+
     private fun getClient(adminClient: AdminClient): Client = mock { on { admin() } doReturn adminClient }
 
     private fun getAdminClient(indicesAdminClient: IndicesAdminClient): AdminClient = mock { on { indices() } doReturn indicesAdminClient }
