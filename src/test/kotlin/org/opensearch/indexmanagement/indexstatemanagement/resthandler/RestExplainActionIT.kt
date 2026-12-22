@@ -547,7 +547,6 @@ class RestExplainActionIT : IndexStateManagementRestTestCase() {
 
         // check metadata on filtering for the index priority action
 
-        // speed up to execute set read only step
         updateManagedIndexConfigStartTime(managedIndexConfig1)
         updateManagedIndexConfigStartTime(managedIndexConfig2)
 
