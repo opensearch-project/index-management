@@ -113,6 +113,11 @@ abstract class IndexManagementRestTestCase : ODFERestTestCase() {
         assertEquals("Index $index does exist.", RestStatus.NOT_FOUND, response.restStatus())
     }
 
+    // Index and search times add each request's took in whole milliseconds, so a request under 1 ms adds 0.
+    protected fun assertTimeStatDidNotFall(stat: String, before: Long, after: Long) {
+        assertTrue("$stat must not fall: before=$before ms, after=$after ms", after >= before)
+    }
+
     protected fun verifyIndexSchemaVersion(index: String, expectedVersion: Int) {
         val indexMapping = client().getIndexMapping(index)
         val indexName = indexMapping.keys.toList()[0]
