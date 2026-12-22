@@ -10,7 +10,7 @@ import org.opensearch.core.rest.RestStatus
 import org.opensearch.indexmanagement.IndexManagementPlugin
 import org.opensearch.indexmanagement.indexstatemanagement.IndexStateManagementRestTestCase
 import org.opensearch.indexmanagement.indexstatemanagement.action.AllocationAction
-import org.opensearch.indexmanagement.indexstatemanagement.action.DeleteAction
+import org.opensearch.indexmanagement.indexstatemanagement.action.IndexPriorityAction
 import org.opensearch.indexmanagement.indexstatemanagement.action.OpenAction
 import org.opensearch.indexmanagement.indexstatemanagement.action.ReadOnlyAction
 import org.opensearch.indexmanagement.indexstatemanagement.model.ChangePolicy
@@ -418,13 +418,13 @@ class RestExplainActionIT : IndexStateManagementRestTestCase() {
         val stateWithReadOnlyAction = randomState(actions = listOf(ReadOnlyAction(index = 0)))
         val policy1 = createPolicy(randomPolicy(states = listOf(stateWithReadOnlyAction)))
 
-        val stateWithDeleteAction = randomState(actions = listOf(DeleteAction(index = 0)))
+        val stateWithIndexPriorityAction = randomState(actions = listOf(IndexPriorityAction(indexPriority = 50, index = 0)))
         val updatedStateWithReadOnlyAction =
             stateWithReadOnlyAction.copy(
                 actions = listOf(stateWithReadOnlyAction.actions.first(), OpenAction(index = 1)),
-                transitions = listOf(Transition(stateWithDeleteAction.name, null)),
+                transitions = listOf(Transition(stateWithIndexPriorityAction.name, null)),
             )
-        val policy2 = createPolicy(randomPolicy(states = listOf(stateWithDeleteAction, updatedStateWithReadOnlyAction)))
+        val policy2 = createPolicy(randomPolicy(states = listOf(stateWithIndexPriorityAction, updatedStateWithReadOnlyAction)))
 
         createIndex(indexName1, policy1.id)
         createIndex(indexName2, policy2.id)
@@ -507,7 +507,7 @@ class RestExplainActionIT : IndexStateManagementRestTestCase() {
                         fun(actionMetaDataMap: Any?): Boolean =
                             assertActionEquals(
                                 ActionMetaData(
-                                    name = "delete", startTime = Instant.now().toEpochMilli(), failed = false,
+                                    name = IndexPriorityAction.name, startTime = Instant.now().toEpochMilli(), failed = false,
                                     index = 0, consumedRetries = 0, lastRetryTime = null, actionProperties = null,
                                 ),
                                 actionMetaDataMap,
@@ -536,13 +536,16 @@ class RestExplainActionIT : IndexStateManagementRestTestCase() {
 
             assertEquals("Unexpected RestStatus", RestStatus.OK, resp.restStatus())
 
+            val explainMap = resp.asMap()
             assertPredicatesOnMetaData(
                 listOf(index1Predicates),
-                resp.asMap(), false,
+                explainMap, false,
             )
+            assertFalse("$indexName2 does not match this filter: $explainMap", explainMap.containsKey(indexName2))
+            assertEquals("Unexpected total for this filter: $explainMap", 1, explainMap[TOTAL_MANAGED_INDICES])
         }
 
-        // check metadata on filtering for the delete action
+        // check metadata on filtering for the index priority action
 
         // speed up to execute set read only step
         updateManagedIndexConfigStartTime(managedIndexConfig1)
@@ -551,7 +554,7 @@ class RestExplainActionIT : IndexStateManagementRestTestCase() {
         waitFor {
             val filterPolicy =
                 ExplainFilter(
-                    actionType = "delete",
+                    actionType = IndexPriorityAction.name,
                     failed = false,
                 )
 
@@ -563,12 +566,15 @@ class RestExplainActionIT : IndexStateManagementRestTestCase() {
 
             assertEquals("Unexpected RestStatus", RestStatus.OK, resp.restStatus())
 
+            val explainMap = resp.asMap()
             assertPredicatesOnMetaData(
                 listOf(
                     index2Predicates,
                 ),
-                resp.asMap(), false,
+                explainMap, false,
             )
+            assertFalse("$indexName1 does not match this filter: $explainMap", explainMap.containsKey(indexName1))
+            assertEquals("Unexpected total for this filter: $explainMap", 1, explainMap[TOTAL_MANAGED_INDICES])
         }
 
         removePolicyFromIndex(indexName1)
