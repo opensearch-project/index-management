@@ -695,7 +695,7 @@ class RestExplainActionIT : IndexStateManagementRestTestCase() {
 
                                 fun(stepMetaDataMap: Any?): Boolean =
                                     assertStepEquals(
-                                        StepMetaData("set_read_only", Instant.now().toEpochMilli(), Step.StepStatus.STARTING),
+                                        StepMetaData("set_read_only", Instant.now().toEpochMilli(), Step.StepStatus.COMPLETED),
                                         stepMetaDataMap,
                                     ),
                             ManagedIndexMetaData.ENABLED to true::equals,
