@@ -76,6 +76,7 @@ import org.opensearch.indexmanagement.indexstatemanagement.util.deleteManagedInd
 import org.opensearch.indexmanagement.indexstatemanagement.util.deleteManagedIndexRequest
 import org.opensearch.indexmanagement.indexstatemanagement.util.getCompletedManagedIndexMetaData
 import org.opensearch.indexmanagement.indexstatemanagement.util.getStartingManagedIndexMetaData
+import org.opensearch.indexmanagement.indexstatemanagement.util.hasDifferentJitter
 import org.opensearch.indexmanagement.indexstatemanagement.util.hasDifferentJobInterval
 import org.opensearch.indexmanagement.indexstatemanagement.util.hasDifferentPolicyVersion
 import org.opensearch.indexmanagement.indexstatemanagement.util.hasTimedOut
@@ -570,7 +571,7 @@ object ManagedIndexRunner :
                 logger.error("Failed to update ManagedIndexMetaData after executing the Step : ${step.name}")
             }
 
-            if (managedIndexConfig.hasDifferentJobInterval(jobInterval) || managedIndexConfig.jobJitter != jobJitter) {
+            if (managedIndexConfig.hasDifferentJobInterval(jobInterval) || managedIndexConfig.hasDifferentJitter(jobJitter)) {
                 updateJobIntervalAndJitter(managedIndexConfig, jobInterval, jobJitter)
             }
         }
@@ -826,10 +827,9 @@ object ManagedIndexRunner :
     private suspend fun updateJobIntervalAndJitter(managedIndexConfig: ManagedIndexConfig, jobInterval: Int, jobJitter: Double) {
         try {
             val updatedManagedIndexConfig =
-                managedIndexConfig.copy(
-                    jobSchedule = IntervalSchedule(getIntervalStartTime(managedIndexConfig), jobInterval, ChronoUnit.MINUTES),
-                    jobJitter = jobJitter,
-                )
+                managedIndexConfig
+                    .copy(jobSchedule = IntervalSchedule(getIntervalStartTime(managedIndexConfig), jobInterval, ChronoUnit.MINUTES))
+                    .copy(jobJitter = jobJitter)
             val indexRequest = managedIndexConfigIndexRequest(updatedManagedIndexConfig)
             val indexResponse: IndexResponse = client.suspendUntil { index(indexRequest, it) }
             if (indexResponse.status() != RestStatus.OK) {

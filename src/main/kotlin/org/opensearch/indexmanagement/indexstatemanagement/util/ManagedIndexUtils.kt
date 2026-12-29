@@ -463,6 +463,8 @@ fun ManagedIndexConfig.hasDifferentJobInterval(jobInterval: Int): Boolean {
     return false
 }
 
+fun ManagedIndexConfig.hasDifferentJitter(jitter: Double): Boolean = this.jobJitter != jitter
+
 /**
  * A policy is safe to change to a new policy when
  * both policies have the current state the [ManagedIndexConfig] is in and that state has the same actions in the same order.
