@@ -827,9 +827,10 @@ object ManagedIndexRunner :
     private suspend fun updateJobIntervalAndJitter(managedIndexConfig: ManagedIndexConfig, jobInterval: Int, jobJitter: Double) {
         try {
             val updatedManagedIndexConfig =
-                managedIndexConfig
-                    .copy(jobSchedule = IntervalSchedule(getIntervalStartTime(managedIndexConfig), jobInterval, ChronoUnit.MINUTES))
-                    .copy(jobJitter = jobJitter)
+                managedIndexConfig.copy(
+                    jobSchedule = IntervalSchedule(getIntervalStartTime(managedIndexConfig), jobInterval, ChronoUnit.MINUTES),
+                    jobJitter = jobJitter,
+                )
             val indexRequest = managedIndexConfigIndexRequest(updatedManagedIndexConfig)
             val indexResponse: IndexResponse = client.suspendUntil { index(indexRequest, it) }
             if (indexResponse.status() != RestStatus.OK) {
