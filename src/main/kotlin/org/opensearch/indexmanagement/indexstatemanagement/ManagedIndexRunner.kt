@@ -61,10 +61,12 @@ import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndex
 import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndexSettings.Companion.DEFAULT_ACTION_VALIDATION_ENABLED
 import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndexSettings.Companion.DEFAULT_ALLOW_RUNNING_ON_RED_CLUSTER
 import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndexSettings.Companion.DEFAULT_ISM_ENABLED
+import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndexSettings.Companion.DEFAULT_JITTER
 import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndexSettings.Companion.DEFAULT_JOB_DOCUMENT_CHECK_ENABLED
 import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndexSettings.Companion.DEFAULT_JOB_INTERVAL
 import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndexSettings.Companion.DEFAULT_POLICY_VERSION_RECONCILIATION_ENABLED
 import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndexSettings.Companion.INDEX_STATE_MANAGEMENT_ENABLED
+import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndexSettings.Companion.JITTER
 import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndexSettings.Companion.JOB_DOCUMENT_CHECK_ENABLED
 import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndexSettings.Companion.JOB_INTERVAL
 import org.opensearch.indexmanagement.indexstatemanagement.settings.ManagedIndexSettings.Companion.POLICY_VERSION_RECONCILIATION_ENABLED
@@ -153,6 +155,7 @@ object ManagedIndexRunner :
     @Suppress("MagicNumber")
     private val errorNotificationRetryPolicy = BackoffPolicy.exponentialBackoff(TimeValue.timeValueMillis(250), 3)
     private var jobInterval: Int = DEFAULT_JOB_INTERVAL
+    private var jobJitter: Double = DEFAULT_JITTER
     private var allowList: List<String> = ALLOW_LIST_NONE
     private var allowRunningOnRedCluster: Boolean = DEFAULT_ALLOW_RUNNING_ON_RED_CLUSTER
     private var jobDocumentCheckEnabled: Boolean = DEFAULT_JOB_DOCUMENT_CHECK_ENABLED
@@ -204,6 +207,11 @@ object ManagedIndexRunner :
         jobInterval = JOB_INTERVAL.get(settings)
         clusterService.clusterSettings.addSettingsUpdateConsumer(JOB_INTERVAL) {
             jobInterval = it
+        }
+
+        jobJitter = JITTER.get(settings)
+        clusterService.clusterSettings.addSettingsUpdateConsumer(JITTER) {
+            jobJitter = it
         }
 
         indexStateManagementEnabled = INDEX_STATE_MANAGEMENT_ENABLED.get(settings)
@@ -562,8 +570,8 @@ object ManagedIndexRunner :
                 logger.error("Failed to update ManagedIndexMetaData after executing the Step : ${step.name}")
             }
 
-            if (managedIndexConfig.hasDifferentJobInterval(jobInterval)) {
-                updateJobInterval(managedIndexConfig, jobInterval)
+            if (managedIndexConfig.hasDifferentJobInterval(jobInterval) || managedIndexConfig.jobJitter != jobJitter) {
+                updateJobIntervalAndJitter(managedIndexConfig, jobInterval, jobJitter)
             }
         }
     }
@@ -815,20 +823,22 @@ object ManagedIndexRunner :
     }
 
     @Suppress("TooGenericExceptionCaught")
-    private suspend fun updateJobInterval(managedIndexConfig: ManagedIndexConfig, jobInterval: Int) {
+    private suspend fun updateJobIntervalAndJitter(managedIndexConfig: ManagedIndexConfig, jobInterval: Int, jobJitter: Double) {
         try {
             val updatedManagedIndexConfig =
-                managedIndexConfig
-                    .copy(jobSchedule = IntervalSchedule(getIntervalStartTime(managedIndexConfig), jobInterval, ChronoUnit.MINUTES))
+                managedIndexConfig.copy(
+                    jobSchedule = IntervalSchedule(getIntervalStartTime(managedIndexConfig), jobInterval, ChronoUnit.MINUTES),
+                    jobJitter = jobJitter,
+                )
             val indexRequest = managedIndexConfigIndexRequest(updatedManagedIndexConfig)
             val indexResponse: IndexResponse = client.suspendUntil { index(indexRequest, it) }
             if (indexResponse.status() != RestStatus.OK) {
-                logger.error("Failed to update ManagedIndexConfig(${managedIndexConfig.index}) job interval")
+                logger.error("Failed to update ManagedIndexConfig(${managedIndexConfig.index}) job interval and jitter")
             }
         } catch (e: VersionConflictEngineException) {
-            logger.error("Failed to update ManagedIndexConfig(${managedIndexConfig.index}) job interval. ${e.message}")
+            logger.error("Failed to update ManagedIndexConfig(${managedIndexConfig.index}) job interval and jitter. ${e.message}")
         } catch (e: Exception) {
-            logger.error("Failed to update ManagedIndexConfig(${managedIndexConfig.index}) job interval", e)
+            logger.error("Failed to update ManagedIndexConfig(${managedIndexConfig.index}) job interval and jitter", e)
         }
     }
 
