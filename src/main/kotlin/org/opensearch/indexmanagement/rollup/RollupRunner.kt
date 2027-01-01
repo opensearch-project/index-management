@@ -8,8 +8,10 @@ package org.opensearch.indexmanagement.rollup
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.apache.logging.log4j.LogManager
 import org.opensearch.action.bulk.BackoffPolicy
 import org.opensearch.action.support.WriteRequest
@@ -171,7 +173,6 @@ object RollupRunner :
                     logger.debug("Could not acquire lock for ${job.id}")
                 } else {
                     runRollupJob(job, context, lock)
-                    releaseLockForScheduledJob(context, lock)
                 }
             } else if (job.isEnabled) {
                 // We are doing this outside of ShouldProcess as schedule job interval can be more frequent than rollup and we want to fail
@@ -180,9 +181,12 @@ object RollupRunner :
                     is RollupJobValidationResult.Invalid -> {
                         val lock = acquireLockForScheduledJob(job, context, backoffPolicy)
                         if (lock != null) {
-                            setFailedMetadataAndDisableJob(job, jobValidity.reason)
-                            logger.info("updating metadata service to disable the job [${job.id}]")
-                            releaseLockForScheduledJob(context, lock)
+                            try {
+                                setFailedMetadataAndDisableJob(job, jobValidity.reason)
+                                logger.info("updating metadata service to disable the job [${job.id}]")
+                            } finally {
+                                withContext(NonCancellable) { releaseLockForScheduledJob(context, lock) }
+                            }
                         }
                     }
 
@@ -333,7 +337,6 @@ object RollupRunner :
                         if (renewedLock == null) {
                             // If we fail to renew the lock it doesn't mean we need to perm fail the job, we can just return early
                             // and let the next execution try to process the data from where this one left off
-                            releaseLockForScheduledJob(context, updatableLock)
                             return
                         } else {
                             updatableLock = renewedLock
@@ -345,7 +348,6 @@ object RollupRunner :
                     } catch (e: Exception) {
                         // TODO: Should update metadata and disable job here instead of allowing the rollup to keep going
                         logger.error("Failed to rollup ", e)
-                        releaseLockForScheduledJob(context, updatableLock)
                         return
                     }
                 } while (metadata.afterKey != null)
@@ -356,17 +358,14 @@ object RollupRunner :
                     disableJob(updatableJob, metadata)
                 }
             }
-
-            // If we have been constantly renewing the lock then the seqNo/primaryTerm will have changed
-            // and the releaseLock call outside of runRollupJob will fail, so release here with updatableLock
-            // and outside just in case we returned early at a different point (attempting to release twice won't hurt)
-            releaseLockForScheduledJob(context, updatableLock)
         } catch (e: RollupMetadataException) {
             // In most scenarios in the runner, the metadata will be used to communicate the result to the user
             // If change to the metadata itself fails, there is nothing else to relay state change
             // In these cases, the cause of the metadata operation will be logged here and the runner execution will exit
             logger.error(e.message, e.cause)
-            releaseLockForScheduledJob(context, updatableLock)
+        } finally {
+            // Only the newest lock can be released: the release checks the seqNo and primaryTerm that each renewal changes
+            withContext(NonCancellable) { releaseLockForScheduledJob(context, updatableLock) }
         }
     }
 
