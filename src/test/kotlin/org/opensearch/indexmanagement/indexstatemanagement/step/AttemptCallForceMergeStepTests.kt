@@ -37,6 +37,9 @@ import org.opensearch.transport.client.AdminClient
 import org.opensearch.transport.client.Client
 import org.opensearch.transport.client.IndicesAdminClient
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 @ThreadLeakScope(ThreadLeakScope.Scope.NONE)
 class AttemptCallForceMergeStepTests : OpenSearchTestCase() {
@@ -93,6 +96,32 @@ class AttemptCallForceMergeStepTests : OpenSearchTestCase() {
         assertTrue("the step waited past its bound", System.currentTimeMillis() - startMillis < UPPER_MILLIS)
     }
 
+    fun `test a late exception leaves the step completed with its called message`() {
+        val handled = CountDownLatch(1)
+        val cause =
+            object : IllegalStateException() {
+                override val message: String
+                    get() = "merge failed late".also { handled.countDown() }
+            }
+        assertLateAnswerLeavesStepCalled(handled) { it.onFailure(cause) }
+    }
+
+    fun `test late failed shards leave the step completed with its called message`() {
+        val handled = CountDownLatch(1)
+        val answer = response(RestStatus.INTERNAL_SERVER_ERROR, failedShards = 2) { handled.countDown() }
+        assertLateAnswerLeavesStepCalled(handled) { it.onResponse(answer) }
+    }
+
+    private fun assertLateAnswerLeavesStepCalled(handled: CountDownLatch, lateAnswer: (ActionListener<ForceMergeResponse>) -> Unit) {
+        val listener = AtomicReference<ActionListener<ForceMergeResponse>>()
+        val step = runStep { listener.set(it) }
+
+        lateAnswer(listener.get())
+        assertTrue("the late answer was handled", handled.await(GIVE_UP_MILLIS, TimeUnit.MILLISECONDS))
+        assertEquals(Step.StepStatus.COMPLETED, step.status())
+        assertEquals(AttemptCallForceMergeStep.getSuccessfulCallMessage(indexName), step.message())
+    }
+
     private fun runStep(onForceMerge: (ActionListener<ForceMergeResponse>) -> Unit): AttemptCallForceMergeStep {
         val indicesAdminClient: IndicesAdminClient =
             mock {
@@ -113,14 +142,17 @@ class AttemptCallForceMergeStepTests : OpenSearchTestCase() {
         }
     }
 
-    private fun response(status: RestStatus, failedShards: Int): ForceMergeResponse {
+    private fun response(status: RestStatus, failedShards: Int, onRead: () -> Unit = {}): ForceMergeResponse {
         val failures = Array(failedShards) { DefaultShardOperationFailedException(indexName, it, IllegalStateException(causeOf(it))) }
         return mock {
             on { this.status } doReturn status
             on { totalShards } doReturn 3
             on { successfulShards } doReturn 3 - failedShards
             on { this.failedShards } doReturn failedShards
-            on { shardFailures } doReturn failures
+            on { shardFailures } doAnswer {
+                onRead()
+                failures
+            }
         }
     }
 
