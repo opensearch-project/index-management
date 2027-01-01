@@ -362,7 +362,8 @@ object RollupRunner :
             // In these cases, the cause of the metadata operation will be logged here and the runner execution will exit
             logger.error(e.message, e.cause)
         } finally {
-            // The release checks seqNo and primaryTerm, and each renewal moves the seqNo, so only the newest lock can be released
+            // Release also when the run threw or was cancelled, or every later run waits until the lock expires.
+            // The release checks seqNo and primaryTerm, and each renewal moves the seqNo, so only the newest lock can be released.
             withContext(NonCancellable) { releaseLockForScheduledJob(context, updatableLock) }
         }
     }
