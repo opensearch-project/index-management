@@ -128,14 +128,10 @@ class RollupRunnerTests : OpenSearchTestCase() {
             .registerClusterConfigurationProvider(mock<SkipExecution>())
     }
 
-    /**
-     * Runs the job as the job scheduler does and waits for the run. runJob launches the run on the runner's own scope, so an error
-     * that escapes the run reaches the default uncaught exception handler, which the test framework would count as a failed test.
-     *
-     * @return the errors that escaped the run
-     */
     private fun runJobAndWait(): List<Throwable> {
         val uncaught = CopyOnWriteArrayList<Throwable>()
+        // runJob launches the run on the runner's own scope, so an error that escapes the run reaches the default handler,
+        // where the test framework would count it as a failure of the test
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { _, e -> uncaught.add(e) }
         try {
