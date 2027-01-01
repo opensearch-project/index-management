@@ -26,6 +26,7 @@ import org.opensearch.indexmanagement.rollup.settings.RollupSettings.Companion.M
 import org.opensearch.indexmanagement.rollup.settings.RollupSettings.Companion.ROLLUP_SEARCH_BACKOFF_COUNT
 import org.opensearch.indexmanagement.rollup.settings.RollupSettings.Companion.ROLLUP_SEARCH_BACKOFF_MILLIS
 import org.opensearch.indexmanagement.rollup.util.getRollupSearchRequest
+import org.opensearch.indexmanagement.util.OpenForTesting
 import org.opensearch.search.aggregations.MultiBucketConsumerService
 import org.opensearch.search.fetch.subphase.FetchSourceContext
 import org.opensearch.transport.RemoteTransportException
@@ -38,6 +39,7 @@ import kotlin.math.pow
 // Deals with knowing when and how to search the source index
 // Knowing when means dealing with time windows and whether or not enough time has passed
 // Knowing how means converting the rollup configuration into a composite aggregation
+@OpenForTesting
 class RollupSearchService(
     settings: Settings,
     clusterService: ClusterService,

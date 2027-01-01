@@ -29,7 +29,6 @@ import org.opensearch.core.action.ActionResponse
 import org.opensearch.indexmanagement.IndexManagementPlugin.Companion.INDEX_MANAGEMENT_INDEX
 import org.opensearch.indexmanagement.indexstatemanagement.SkipExecution
 import org.opensearch.indexmanagement.rollup.MetadataResult
-import org.opensearch.indexmanagement.rollup.RollupIndexer
 import org.opensearch.indexmanagement.rollup.RollupMapperService
 import org.opensearch.indexmanagement.rollup.RollupMetadataService
 import org.opensearch.indexmanagement.rollup.RollupRunner
@@ -124,7 +123,6 @@ class RollupRunnerTests : OpenSearchTestCase() {
             .registerSettings(Settings.EMPTY)
             .registerThreadPool(threadPool)
             .registerMapperService(mapperService)
-            .registerIndexer(mock<RollupIndexer>())
             .registerSearcher(searchService)
             .registerMetadataServices(metadataService)
             .registerClusterConfigurationProvider(mock<SkipExecution>())
