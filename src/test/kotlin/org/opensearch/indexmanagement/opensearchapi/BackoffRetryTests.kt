@@ -6,14 +6,12 @@
 package org.opensearch.indexmanagement.opensearchapi
 
 import kotlinx.coroutines.runBlocking
-import org.apache.logging.log4j.LogManager
 import org.opensearch.action.bulk.BackoffPolicy
 import org.opensearch.common.unit.TimeValue
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException
 import org.opensearch.test.OpenSearchTestCase
 
 class BackoffRetryTests : OpenSearchTestCase() {
-    private val logger = LogManager.getLogger(javaClass)
     private val backoff = TimeValue.timeValueMillis(1)
     private val policy = BackoffPolicy.constantBackoff(backoff, 2)
 
