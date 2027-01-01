@@ -189,6 +189,8 @@ suspend fun <T> BackoffPolicy.retry(
                 backoff = iter.next()
                 logger.warn("Rejected execution. Retrying in $backoff.", rje)
                 delay((backoff.millis))
+            } else {
+                throw rje
             }
         }
     } while (true)
