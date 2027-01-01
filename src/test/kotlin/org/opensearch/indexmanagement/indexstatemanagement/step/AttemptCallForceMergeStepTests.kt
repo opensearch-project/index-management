@@ -11,6 +11,10 @@ import com.nhaarman.mockitokotlin2.doAnswer
 import com.nhaarman.mockitokotlin2.doReturn
 import com.nhaarman.mockitokotlin2.mock
 import com.nhaarman.mockitokotlin2.whenever
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.apache.logging.log4j.Level
@@ -52,66 +56,87 @@ class AttemptCallForceMergeStepTests : OpenSearchTestCase() {
             ActionMetaData(ForceMergeAction.name, Instant.now().toEpochMilli(), 0, false, 0, null, null), null, null, null,
         )
 
-    fun `test a merge that answers in time completes the step`() {
+    fun `test a merge that answers in time completes the step without waiting`() {
+        val startMillis = System.currentTimeMillis()
         val step = runStep { it.onResponse(response(RestStatus.OK, failedShards = 0)) }
 
         assertEquals(Step.StepStatus.COMPLETED, step.status())
         assertEquals(AttemptCallForceMergeStep.getSuccessMessage(indexName), step.message())
+        assertTrue("an answer in time must not wait", System.currentTimeMillis() - startMillis < FAST_MILLIS)
     }
 
     fun `test a merge that fails at once fails the step without waiting`() {
+        val cause = IndexNotFoundException(indexName)
         val startMillis = System.currentTimeMillis()
-        val step = runStep { it.onFailure(IndexNotFoundException(indexName)) }
+        val step = runStep { it.onFailure(cause) }
 
         assertEquals(Step.StepStatus.FAILED, step.status())
-        assertEquals("no such index [$indexName]", step.info()["cause"])
+        assertEquals(cause.message, step.info()["cause"])
         assertTrue("a fast failure must not wait", System.currentTimeMillis() - startMillis < FAST_MILLIS)
     }
 
-    fun `test a merge with a failed shard in time fails the step`() {
-        val step = runStep { it.onResponse(response(RestStatus.INTERNAL_SERVER_ERROR, failedShards = 1)) }
+    fun `test a merge that fails inside the wait bound fails the step`() {
+        val step = runStep { listener -> answerLater { listener.onFailure(IndexNotFoundException(indexName)) } }
+
+        assertEquals(Step.StepStatus.FAILED, step.status())
+    }
+
+    fun `test a merge with failed shards in time fails the step with each cause`() {
+        val step = runStep { it.onResponse(response(RestStatus.INTERNAL_SERVER_ERROR, failedShards = 2)) }
 
         assertEquals(Step.StepStatus.FAILED, step.status())
         assertEquals(AttemptCallForceMergeStep.getFailedMessage(indexName), step.message())
         assertEquals(RestStatus.INTERNAL_SERVER_ERROR, step.info()["status"])
-        assertEquals(1, (step.info()["shard_failures"] as List<*>).size)
+        assertTrue("each shard failure is in the step info", hasEachCause(step.info()["shard_failures"]))
     }
 
-    fun `test the step stops waiting for a merge that has not answered`() {
+    fun `test the step stops waiting at its bound for a merge that has not answered`() {
         val startMillis = System.currentTimeMillis()
         val step = runStep { }
 
         assertEquals(Step.StepStatus.COMPLETED, step.status())
         assertEquals(AttemptCallForceMergeStep.getSuccessfulCallMessage(indexName), step.message())
-        assertTrue("the step waited for the whole merge", System.currentTimeMillis() - startMillis < GIVE_UP_MILLIS)
+        assertTrue("the step waited past its 10 s bound", System.currentTimeMillis() - startMillis < UPPER_MILLIS)
     }
 
     fun `test a failure after the step stopped waiting is logged with its cause`() {
-        val listener = AtomicReference<ActionListener<ForceMergeResponse>>()
         val cause = IndexNotFoundException(indexName)
-        val logged = LogSeen(Level.ERROR) { it.thrown === cause }
+        val step = runStepAndAnswerLate(LogSeen(Level.ERROR) { it.thrown === cause }) { it.onFailure(cause) }
 
-        MockLogAppender.createForLoggers(LogManager.getLogger(AttemptCallForceMergeStep::class.java)).use { appender ->
-            appender.addExpectation(logged)
-            val step = runStep { listener.set(it) }
-            assertEquals(Step.StepStatus.COMPLETED, step.status())
-
-            listener.get().onFailure(cause)
-            assertBusy { appender.assertAllExpectationsMatched() }
-        }
+        assertEquals(Step.StepStatus.COMPLETED, step.status())
     }
 
-    fun `test failed shards after the step stopped waiting are logged`() {
-        val listener = AtomicReference<ActionListener<ForceMergeResponse>>()
-        val logged = LogSeen(Level.WARN) { true }
+    fun `test failed shards after the step stopped waiting are logged with each cause`() {
+        val logged =
+            LogSeen(Level.WARN) {
+                it.message.parameters?.firstOrNull() == AttemptCallForceMergeStep.getLateShardFailuresMessage(indexName) &&
+                    hasEachCause(it.message.parameters?.lastOrNull())
+            }
+        val step = runStepAndAnswerLate(logged) { it.onResponse(response(RestStatus.INTERNAL_SERVER_ERROR, failedShards = 2)) }
 
+        assertEquals(Step.StepStatus.COMPLETED, step.status())
+    }
+
+    fun `test a success after the step stopped waiting is logged`() {
+        val logged = LogSeen(Level.INFO) { it.message.formattedMessage == AttemptCallForceMergeStep.getLateSuccessMessage(indexName) }
+        val step = runStepAndAnswerLate(logged) { it.onResponse(response(RestStatus.OK, failedShards = 0)) }
+
+        assertEquals(Step.StepStatus.COMPLETED, step.status())
+    }
+
+    private fun runStepAndAnswerLate(
+        logged: LogSeen,
+        lateAnswer: (ActionListener<ForceMergeResponse>) -> Unit,
+    ): AttemptCallForceMergeStep {
+        val listener = AtomicReference<ActionListener<ForceMergeResponse>>()
         MockLogAppender.createForLoggers(LogManager.getLogger(AttemptCallForceMergeStep::class.java)).use { appender ->
             appender.addExpectation(logged)
             val step = runStep { listener.set(it) }
             assertEquals(Step.StepStatus.COMPLETED, step.status())
 
-            listener.get().onResponse(response(RestStatus.INTERNAL_SERVER_ERROR, failedShards = 1))
+            lateAnswer(listener.get())
             assertBusy { appender.assertAllExpectationsMatched() }
+            return step
         }
     }
 
@@ -128,8 +153,15 @@ class AttemptCallForceMergeStepTests : OpenSearchTestCase() {
         return step
     }
 
+    private fun answerLater(answer: () -> Unit) {
+        CoroutineScope(Dispatchers.Default).launch {
+            delay(IN_BOUND_MILLIS)
+            answer()
+        }
+    }
+
     private fun response(status: RestStatus, failedShards: Int): ForceMergeResponse {
-        val failures = Array(failedShards) { DefaultShardOperationFailedException(indexName, it, IllegalStateException("merge failed")) }
+        val failures = Array(failedShards) { DefaultShardOperationFailedException(indexName, it, IllegalStateException(causeOf(it))) }
         return mock {
             on { this.status } doReturn status
             on { totalShards } doReturn 3
@@ -138,6 +170,11 @@ class AttemptCallForceMergeStepTests : OpenSearchTestCase() {
             on { shardFailures } doReturn failures
         }
     }
+
+    private fun causeOf(shard: Int) = "merge failed on shard $shard"
+
+    private fun hasEachCause(causes: Any?): Boolean =
+        causes is List<*> && causes.size == 2 && causes.withIndex().all { (shard, cause) -> cause.toString().contains(causeOf(shard)) }
 
     private fun AttemptCallForceMergeStep.info(): Map<String, Any> = getUpdatedManagedIndexMetadata(metadata).info!!
 
@@ -157,6 +194,8 @@ class AttemptCallForceMergeStepTests : OpenSearchTestCase() {
 
     companion object {
         private const val FAST_MILLIS = 4_000L
+        private const val IN_BOUND_MILLIS = 5_000L
+        private const val UPPER_MILLIS = 15_000L
         private const val GIVE_UP_MILLIS = 60_000L
     }
 }

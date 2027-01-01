@@ -5,12 +5,13 @@
 
 package org.opensearch.indexmanagement.indexstatemanagement.step.forcemerge
 
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.GlobalScope
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeoutOrNull
 import org.apache.logging.log4j.LogManager
 import org.opensearch.ExceptionsHelper
@@ -38,32 +39,28 @@ class AttemptCallForceMergeStep(private val action: ForceMergeAction) : Step(nam
         val indexName = context.metadata.index
         try {
             val request = ForceMergeRequest(indexName).maxNumSegments(action.maxNumSegments)
-            val answer = CompletableDeferred<ForceMergeResponse>()
-            GlobalScope.launch(Dispatchers.IO + CoroutineName("ISM-ForceMerge-$indexName")) {
-                try {
-                    val response: ForceMergeResponse = context.client.admin().indices().suspendUntil { forceMerge(request, it) }
-                    logResponse(indexName, response)
-                    answer.complete(response)
-                } catch (t: Throwable) {
-                    answer.completeExceptionally(t)
+            val answer =
+                GlobalScope.async<ForceMergeResponse>(Dispatchers.IO + CoroutineName("ISM-ForceMerge-$indexName")) {
+                    context.client.admin().indices().suspendUntil { forceMerge(request, it) }
                 }
-            }
 
             val response = withTimeoutOrNull(WAIT_FOR_ANSWER_MILLIS) { answer.await() }
             if (response == null) {
-                answer.invokeOnCompletion { cause -> cause?.let { logger.error(getLateFailureMessage(indexName), it) } }
+                answer.invokeOnCompletion { cause -> logLateAnswer(indexName, answer, cause) }
                 stepStatus = StepStatus.COMPLETED
                 info = mapOf("message" to getSuccessfulCallMessage(indexName))
             } else if (response.status == RestStatus.OK) {
+                logger.info(getSuccessMessage(indexName))
                 stepStatus = StepStatus.COMPLETED
                 info = mapOf("message" to getSuccessMessage(indexName))
             } else {
+                logShardFailures(getShardFailuresMessage(indexName), response)
                 stepStatus = StepStatus.FAILED
                 info =
                     mapOf(
                         "message" to getFailedMessage(indexName),
                         "status" to response.status,
-                        "shard_failures" to response.shardFailures.map { it.getUsefulCauseString() },
+                        "shard_failures" to shardFailureCauses(response),
                     )
             }
         } catch (e: RemoteTransportException) {
@@ -75,17 +72,23 @@ class AttemptCallForceMergeStep(private val action: ForceMergeAction) : Step(nam
         return this
     }
 
-    private fun logResponse(indexName: String, response: ForceMergeResponse) {
-        if (response.status == RestStatus.OK) {
-            logger.info(getSuccessMessage(indexName))
-        } else {
-            logger.warn(
-                "${getShardFailuresMessage(indexName)} status=${response.status}" +
-                    " failed_shards=${response.failedShards}/${response.totalShards}" +
-                    " shard_failures=${response.shardFailures.map { it.getUsefulCauseString() }}",
-            )
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun logLateAnswer(indexName: String, answer: Deferred<ForceMergeResponse>, cause: Throwable?) {
+        when {
+            cause != null -> logger.error(getLateFailureMessage(indexName), cause)
+            answer.getCompleted().status == RestStatus.OK -> logger.info(getLateSuccessMessage(indexName))
+            else -> logShardFailures(getLateShardFailuresMessage(indexName), answer.getCompleted())
         }
     }
+
+    private fun logShardFailures(message: String, response: ForceMergeResponse) {
+        logger.warn(
+            "{} status={} failed_shards={}/{} shard_failures={}",
+            message, response.status, response.failedShards, response.totalShards, shardFailureCauses(response),
+        )
+    }
+
+    private fun shardFailureCauses(response: ForceMergeResponse) = response.shardFailures.map { it.getUsefulCauseString() }
 
     private fun handleException(indexName: String, e: Exception) {
         val message = getFailedMessage(indexName)
@@ -120,6 +123,10 @@ class AttemptCallForceMergeStep(private val action: ForceMergeAction) : Step(nam
         fun getLateFailureMessage(index: String) = "Force merge failed after the step stopped waiting for it [index=$index]"
 
         fun getShardFailuresMessage(index: String) = "Force merge finished with shard failures [index=$index]"
+
+        fun getLateShardFailuresMessage(index: String) = "Force merge finished with shard failures after the step stopped waiting for it [index=$index]"
+
+        fun getLateSuccessMessage(index: String) = "Force merge completed after the step stopped waiting for it [index=$index]"
 
         fun getSuccessfulCallMessage(index: String) = "Successfully called force merge [index=$index]"
 
