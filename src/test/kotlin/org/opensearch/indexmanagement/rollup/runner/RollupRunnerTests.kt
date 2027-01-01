@@ -82,10 +82,12 @@ class RollupRunnerTests : OpenSearchTestCase() {
 
         lockService = mock()
         doAnswer {
+            calls.add("acquire")
             @Suppress("UNCHECKED_CAST")
             (it.arguments[2] as ActionListener<LockModel?>).onResponse(acquiredLock)
         }.whenever(lockService).acquireLock(any(), any(), any())
         doAnswer {
+            calls.add("renew")
             val lock = it.arguments[0] as LockModel
             @Suppress("UNCHECKED_CAST")
             (it.arguments[1] as ActionListener<LockModel?>).onResponse(LockModel(lock, lock.seqNo + 1, lock.primaryTerm))
@@ -124,7 +126,7 @@ class RollupRunnerTests : OpenSearchTestCase() {
         doAnswer {
             val request = it.arguments[1]
             if (request is IndexRollupRequest) {
-                calls.add("indexRollup")
+                calls.add("indexRollup enabled=${request.rollup.enabled}")
                 @Suppress("UNCHECKED_CAST")
                 (it.arguments[2] as ActionListener<IndexRollupResponse>)
                     .onResponse(IndexRollupResponse(request.rollup.id, 1L, 1L, 1L, RestStatus.OK, request.rollup))
@@ -162,6 +164,7 @@ class RollupRunnerTests : OpenSearchTestCase() {
     }
 
     private fun assertReleasedOnlyTheLockAfter(renewals: Int) {
+        assertEquals("lock calls", listOf("acquire") + List(renewals) { "renew" } + "release", calls.filter { it in LOCK_CALLS })
         assertEquals("seqNo of each released lock", listOf(acquiredLock.seqNo + renewals), releasedLocks.map { it.seqNo })
     }
 
@@ -194,7 +197,7 @@ class RollupRunnerTests : OpenSearchTestCase() {
         val uncaught = runJobAndWait()
 
         assertEscaped(writeFailure, uncaught)
-        assertEquals(listOf("setFailedMetadata", "release"), calls)
+        assertEquals(listOf("acquire", "setFailedMetadata", "release"), calls)
         assertReleasedOnlyTheLockAfter(renewals = 0)
     }
 
@@ -210,7 +213,7 @@ class RollupRunnerTests : OpenSearchTestCase() {
 
     fun `test an error after a lock renewal releases the renewed lock`() {
         val error = AssertionError("boom")
-        metadataService.stub { onBlocking { init(any()) } doReturn MetadataResult.Success(metadata.copy(afterKey = mapOf("key" to 1))) }
+        whenever(searchService.shouldProcessRollup(any(), anyOrNull())).doReturn(true, true, true, false)
         searchService.stub {
             onBlocking { executeCompositeSearch(any(), any(), any()) }
                 .thenReturn(RollupSearchResult.Failure(cause = IllegalStateException("search failed")))
@@ -245,7 +248,7 @@ class RollupRunnerTests : OpenSearchTestCase() {
     }
 
     fun `test a failure that the run catches after two lock renewals releases only the newest lock`() {
-        metadataService.stub { onBlocking { init(any()) } doReturn MetadataResult.Success(metadata.copy(afterKey = mapOf("key" to 1))) }
+        whenever(searchService.shouldProcessRollup(any(), anyOrNull())).doReturn(true, true, true, true, false)
         searchService.stub {
             onBlocking { executeCompositeSearch(any(), any(), any()) }
                 .thenReturn(RollupSearchResult.Failure(cause = IllegalStateException("search failed")))
@@ -271,8 +274,8 @@ class RollupRunnerTests : OpenSearchTestCase() {
     }
 
     fun `test a metadata exception after a lock renewal releases the renewed lock once`() {
+        whenever(searchService.shouldProcessRollup(any(), anyOrNull())).doReturn(true, true, true, false)
         metadataService.stub {
-            onBlocking { init(any()) } doReturn MetadataResult.Success(metadata.copy(afterKey = mapOf("key" to 1)))
             onBlocking { updateMetadata(any<RollupMetadata>()) }
                 .thenReturn(metadata)
                 .thenAnswer { throw RollupMetadataException("metadata write failed", null) }
@@ -300,11 +303,27 @@ class RollupRunnerTests : OpenSearchTestCase() {
         val uncaught = runJobAndWait()
 
         assertEquals(emptyList<Throwable>(), uncaught)
-        assertEquals(listOf("setFailedMetadata", "indexRollup", "release"), calls)
+        assertEquals(listOf("acquire", "setFailedMetadata", "indexRollup enabled=false", "release"), calls)
+        assertReleasedOnlyTheLockAfter(renewals = 0)
+    }
+
+    fun `test a failed disable of an invalid job releases the lock once`() {
+        whenever(searchService.shouldProcessRollup(any(), anyOrNull())).doReturn(false)
+        mapperService.stub { onBlocking { isSourceIndexValid(any()) } doReturn RollupJobValidationResult.Invalid("no source index") }
+        doAnswer {
+            calls.add("indexRollup enabled=${(it.arguments[1] as IndexRollupRequest).rollup.enabled}")
+            (it.arguments[2] as ActionListener<*>).onFailure(IllegalStateException("job update failed"))
+        }.whenever(client).execute(any(), any(), any<ActionListener<ActionResponse>>())
+
+        val uncaught = runJobAndWait()
+
+        assertEquals(emptyList<Throwable>(), uncaught)
+        assertEquals(listOf("acquire", "setFailedMetadata", "indexRollup enabled=false", "setFailedMetadata", "release"), calls)
         assertReleasedOnlyTheLockAfter(renewals = 0)
     }
 
     companion object {
         private const val RUN_TIMEOUT_MILLIS = 10_000L
+        private val LOCK_CALLS = setOf("acquire", "renew", "release")
     }
 }
