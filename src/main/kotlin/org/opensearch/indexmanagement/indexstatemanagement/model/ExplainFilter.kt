@@ -69,10 +69,7 @@ data class ExplainFilter(
             isValid = false
         }
 
-        val retryInfoMetaData = metaData.policyRetryInfo
-        val actionFailedNotValid = actionMetaData == null || actionMetaData.failed != failed
-        val retryFailedNotValid = retryInfoMetaData == null || retryInfoMetaData.failed != failed
-        if (failed != null && actionFailedNotValid && retryFailedNotValid) {
+        if (failed != null && metaData.isFailed() != failed) {
             isValid = false
         }
 
