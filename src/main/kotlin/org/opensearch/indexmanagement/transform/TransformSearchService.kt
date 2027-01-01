@@ -135,7 +135,7 @@ class TransformSearchService(
             val searchResponse =
                 backoffPolicy.retryTransformSearch(logger, transformContext.transformLockManager) {
                     val pageSizeDecay = 2f.pow(retryAttempt++)
-                    val searchRequestTimeoutInSeconds = transformContext.getMaxRequestTimeoutInSeconds()
+                    val searchRequestTimeoutInSeconds = getModifiedBucketsTimeoutInSeconds(transformContext)
                     client.suspendUntil { listener: ActionListener<SearchResponse> ->
                         // If the previous request of the current transform job execution was successful, take the page size of previous request.
                         // If not, calculate the page size.
@@ -145,9 +145,6 @@ class TransformSearchService(
                                 "Attempt [${retryAttempt - 1}] to get modified buckets for transform [${transform.id}]. Attempting " +
                                     "again with reduced page size [$pageSize]",
                             )
-                        }
-                        if (searchRequestTimeoutInSeconds == null) {
-                            return@suspendUntil
                         }
                         val request = getShardLevelBucketsSearchRequest(transform, afterKey, pageSize, currentShard, searchRequestTimeoutInSeconds)
                         search(request, listener)
@@ -167,6 +164,16 @@ class TransformSearchService(
         } catch (e: Exception) {
             throw TransformSearchServiceException(modifiedBucketsErrorMessage, e)
         }
+    }
+
+    // A search with no timeout can outlive the lock. Without its lock the runner writes nothing, so a throw leaves the job enabled.
+    private suspend fun getModifiedBucketsTimeoutInSeconds(transformContext: TransformContext): Long {
+        transformContext.getMaxRequestTimeoutInSeconds()?.let { return it }
+        val lockManager = transformContext.transformLockManager
+        if (lockManager.lock == null || lockManager.renewLockForScheduledJob() == null) {
+            throw TransformSearchServiceException(lostLockErrorMessage)
+        }
+        return transformContext.getMaxRequestTimeoutInSeconds() ?: throw TransformSearchServiceException(shortLockErrorMessage)
     }
 
     /**
@@ -250,6 +257,8 @@ class TransformSearchService(
         const val failedSearchErrorMessage = "Failed to search data in source indices"
         const val modifiedBucketsErrorMessage = "Failed to get the modified buckets in source indices"
         const val getShardsErrorMessage = "Failed to get the shards in the source indices"
+        const val lostLockErrorMessage = "Lost the transform lock before the modified buckets search"
+        const val shortLockErrorMessage = "The renewed transform lock expires too soon for the modified buckets search"
 
         private fun getShardsRetryMessage(attemptNumber: Int) = "Attempt [$attemptNumber] to get shard global checkpoint numbers"
 
