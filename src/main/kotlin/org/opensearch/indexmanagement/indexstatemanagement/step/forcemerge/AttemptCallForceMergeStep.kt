@@ -46,6 +46,7 @@ class AttemptCallForceMergeStep(private val action: ForceMergeAction) : Step(nam
 
             val response = withTimeoutOrNull(WAIT_FOR_ANSWER_MILLIS) { answer.await() }
             if (response == null) {
+                logger.info(getStoppedWaitingMessage(indexName))
                 answer.invokeOnCompletion { cause -> logLateAnswer(indexName, answer, cause) }
                 stepStatus = StepStatus.COMPLETED
                 info = mapOf("message" to getSuccessfulCallMessage(indexName))
@@ -119,6 +120,9 @@ class AttemptCallForceMergeStep(private val action: ForceMergeAction) : Step(nam
         const val WAIT_FOR_ANSWER_MILLIS = 10_000L
 
         fun getFailedMessage(index: String) = "Failed to start force merge [index=$index]"
+
+        fun getStoppedWaitingMessage(index: String) =
+            "Force merge still running after $WAIT_FOR_ANSWER_MILLIS ms, the step stopped waiting for it [index=$index]"
 
         fun getLateFailureMessage(index: String) = "Force merge failed after the step stopped waiting for it [index=$index]"
 

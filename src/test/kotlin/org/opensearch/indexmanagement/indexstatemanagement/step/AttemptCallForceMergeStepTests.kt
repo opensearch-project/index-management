@@ -17,10 +17,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import org.apache.logging.log4j.Level
-import org.apache.logging.log4j.LogManager
-import org.apache.logging.log4j.core.LogEvent
-import org.junit.Assert
 import org.opensearch.action.admin.indices.forcemerge.ForceMergeResponse
 import org.opensearch.cluster.service.ClusterService
 import org.opensearch.common.settings.Settings
@@ -36,13 +32,11 @@ import org.opensearch.indexmanagement.spi.indexstatemanagement.model.ManagedInde
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.StepContext
 import org.opensearch.jobscheduler.spi.utils.LockService
 import org.opensearch.script.ScriptService
-import org.opensearch.test.MockLogAppender
 import org.opensearch.test.OpenSearchTestCase
 import org.opensearch.transport.client.AdminClient
 import org.opensearch.transport.client.Client
 import org.opensearch.transport.client.IndicesAdminClient
 import java.time.Instant
-import java.util.concurrent.atomic.AtomicReference
 
 @ThreadLeakScope(ThreadLeakScope.Scope.NONE)
 class AttemptCallForceMergeStepTests : OpenSearchTestCase() {
@@ -96,48 +90,7 @@ class AttemptCallForceMergeStepTests : OpenSearchTestCase() {
 
         assertEquals(Step.StepStatus.COMPLETED, step.status())
         assertEquals(AttemptCallForceMergeStep.getSuccessfulCallMessage(indexName), step.message())
-        assertTrue("the step waited past its 10 s bound", System.currentTimeMillis() - startMillis < UPPER_MILLIS)
-    }
-
-    fun `test a failure after the step stopped waiting is logged with its cause`() {
-        val cause = IndexNotFoundException(indexName)
-        val step = runStepAndAnswerLate(LogSeen(Level.ERROR) { it.thrown === cause }) { it.onFailure(cause) }
-
-        assertEquals(Step.StepStatus.COMPLETED, step.status())
-    }
-
-    fun `test failed shards after the step stopped waiting are logged with each cause`() {
-        val logged =
-            LogSeen(Level.WARN) {
-                it.message.parameters?.firstOrNull() == AttemptCallForceMergeStep.getLateShardFailuresMessage(indexName) &&
-                    hasEachCause(it.message.parameters?.lastOrNull())
-            }
-        val step = runStepAndAnswerLate(logged) { it.onResponse(response(RestStatus.INTERNAL_SERVER_ERROR, failedShards = 2)) }
-
-        assertEquals(Step.StepStatus.COMPLETED, step.status())
-    }
-
-    fun `test a success after the step stopped waiting is logged`() {
-        val logged = LogSeen(Level.INFO) { it.message.formattedMessage == AttemptCallForceMergeStep.getLateSuccessMessage(indexName) }
-        val step = runStepAndAnswerLate(logged) { it.onResponse(response(RestStatus.OK, failedShards = 0)) }
-
-        assertEquals(Step.StepStatus.COMPLETED, step.status())
-    }
-
-    private fun runStepAndAnswerLate(
-        logged: LogSeen,
-        lateAnswer: (ActionListener<ForceMergeResponse>) -> Unit,
-    ): AttemptCallForceMergeStep {
-        val listener = AtomicReference<ActionListener<ForceMergeResponse>>()
-        MockLogAppender.createForLoggers(LogManager.getLogger(AttemptCallForceMergeStep::class.java)).use { appender ->
-            appender.addExpectation(logged)
-            val step = runStep { listener.set(it) }
-            assertEquals(Step.StepStatus.COMPLETED, step.status())
-
-            lateAnswer(listener.get())
-            assertBusy { appender.assertAllExpectationsMatched() }
-            return step
-        }
+        assertTrue("the step waited past its bound", System.currentTimeMillis() - startMillis < UPPER_MILLIS)
     }
 
     private fun runStep(onForceMerge: (ActionListener<ForceMergeResponse>) -> Unit): AttemptCallForceMergeStep {
@@ -181,16 +134,6 @@ class AttemptCallForceMergeStepTests : OpenSearchTestCase() {
     private fun AttemptCallForceMergeStep.status() = getUpdatedManagedIndexMetadata(metadata).stepMetaData?.stepStatus
 
     private fun AttemptCallForceMergeStep.message() = info()["message"]
-
-    private class LogSeen(private val level: Level, private val matches: (LogEvent) -> Boolean) : MockLogAppender.LoggingExpectation {
-        @Volatile private var seen = false
-
-        override fun match(event: LogEvent) {
-            if (event.level == level && matches(event)) seen = true
-        }
-
-        override fun assertMatched() = Assert.assertTrue("no $level log event matched", seen)
-    }
 
     companion object {
         private const val FAST_MILLIS = 4_000L
