@@ -45,7 +45,6 @@ import org.opensearch.indexmanagement.util.acquireLockForScheduledJob
 import org.opensearch.indexmanagement.util.releaseLockForScheduledJob
 import org.opensearch.indexmanagement.util.renewLockForScheduledJob
 import org.opensearch.jobscheduler.spi.JobExecutionContext
-import org.opensearch.jobscheduler.spi.LockModel
 import org.opensearch.jobscheduler.spi.ScheduledJobParameter
 import org.opensearch.jobscheduler.spi.ScheduledJobRunner
 import org.opensearch.script.ScriptService
@@ -168,12 +167,7 @@ object RollupRunner :
             // Check if rollup should be processed before acquiring the lock
             // If metadata does not exist, it will either be initialized for the first time or it will be recreated to communicate the failed state
             if (rollupSearchService.shouldProcessRollup(job, metadata)) {
-                val lock = acquireLockForScheduledJob(job, context, backoffPolicy)
-                if (lock == null) {
-                    logger.debug("Could not acquire lock for ${job.id}")
-                } else {
-                    runRollupJob(job, context, lock)
-                }
+                runRollupJob(job, context)
             } else if (job.isEnabled) {
                 // We are doing this outside of ShouldProcess as schedule job interval can be more frequent than rollup and we want to fail
                 // validation as soon as possible
@@ -205,9 +199,13 @@ object RollupRunner :
      *        -> index was deleted and recreated as rollup -> just recreate (but we would have to start over)? Or move to FAILED?
      * */
     @Suppress("ReturnCount", "NestedBlockDepth", "CyclomaticComplexMethod", "LongMethod", "ThrowsCount")
-    private suspend fun runRollupJob(job: Rollup, context: JobExecutionContext, lock: LockModel) {
+    private suspend fun runRollupJob(job: Rollup, context: JobExecutionContext) {
+        var updatableLock =
+            acquireLockForScheduledJob(job, context, backoffPolicy) ?: run {
+                logger.debug("Could not acquire lock for ${job.id}")
+                return
+            }
         logger.debug("Running rollup job [${job.id}]")
-        var updatableLock = lock
         try {
             when (val jobValidity = isJobValid(job)) {
                 is RollupJobValidationResult.Invalid -> {
@@ -364,7 +362,7 @@ object RollupRunner :
             // In these cases, the cause of the metadata operation will be logged here and the runner execution will exit
             logger.error(e.message, e.cause)
         } finally {
-            // Only the newest lock can be released: the release checks the seqNo and primaryTerm that each renewal changes
+            // The release checks seqNo and primaryTerm, and each renewal moves the seqNo, so only the newest lock can be released
             withContext(NonCancellable) { releaseLockForScheduledJob(context, updatableLock) }
         }
     }
