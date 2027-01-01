@@ -26,6 +26,7 @@ import org.opensearch.common.settings.Settings
 import org.opensearch.common.util.concurrent.ThreadContext
 import org.opensearch.core.action.ActionListener
 import org.opensearch.core.action.ActionResponse
+import org.opensearch.core.rest.RestStatus
 import org.opensearch.indexmanagement.IndexManagementPlugin.Companion.INDEX_MANAGEMENT_INDEX
 import org.opensearch.indexmanagement.indexstatemanagement.SkipExecution
 import org.opensearch.indexmanagement.rollup.MetadataResult
@@ -35,6 +36,8 @@ import org.opensearch.indexmanagement.rollup.RollupMetadataService
 import org.opensearch.indexmanagement.rollup.RollupRunner
 import org.opensearch.indexmanagement.rollup.RollupSearchResult
 import org.opensearch.indexmanagement.rollup.RollupSearchService
+import org.opensearch.indexmanagement.rollup.action.index.IndexRollupRequest
+import org.opensearch.indexmanagement.rollup.action.index.IndexRollupResponse
 import org.opensearch.indexmanagement.rollup.model.Rollup
 import org.opensearch.indexmanagement.rollup.model.RollupJobValidationResult
 import org.opensearch.indexmanagement.rollup.model.RollupMetadata
@@ -119,7 +122,15 @@ class RollupRunnerTests : OpenSearchTestCase() {
             }
         client = mock()
         doAnswer {
-            (it.arguments[2] as ActionListener<*>).onFailure(IllegalStateException("no cluster in this test"))
+            val request = it.arguments[1]
+            if (request is IndexRollupRequest) {
+                calls.add("indexRollup")
+                @Suppress("UNCHECKED_CAST")
+                (it.arguments[2] as ActionListener<IndexRollupResponse>)
+                    .onResponse(IndexRollupResponse(request.rollup.id, 1L, 1L, 1L, RestStatus.OK, request.rollup))
+            } else {
+                (it.arguments[2] as ActionListener<*>).onFailure(IllegalStateException("no cluster in this test"))
+            }
         }.whenever(client).execute(any(), any(), any<ActionListener<ActionResponse>>())
 
         val clusterService: ClusterService = mock { on { state() } doReturn ClusterState.builder(ClusterName.DEFAULT).build() }
@@ -282,14 +293,14 @@ class RollupRunnerTests : OpenSearchTestCase() {
         assertReleasedOnlyTheLockAfter(renewals = 0)
     }
 
-    fun `test an invalid job releases the lock once after its failed metadata is written`() {
+    fun `test disabling an invalid job releases the lock once`() {
         whenever(searchService.shouldProcessRollup(any(), anyOrNull())).doReturn(false)
         mapperService.stub { onBlocking { isSourceIndexValid(any()) } doReturn RollupJobValidationResult.Invalid("no source index") }
 
         val uncaught = runJobAndWait()
 
         assertEquals(emptyList<Throwable>(), uncaught)
-        assertEquals(listOf("setFailedMetadata", "release"), calls)
+        assertEquals(listOf("setFailedMetadata", "indexRollup", "release"), calls)
         assertReleasedOnlyTheLockAfter(renewals = 0)
     }
 
