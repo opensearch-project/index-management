@@ -287,6 +287,20 @@ class RollupRunnerTests : OpenSearchTestCase() {
         assertReleasedOnlyTheLockAfter(renewals = 1)
     }
 
+    fun `test a run that gets no lock releases nothing`() {
+        doAnswer {
+            calls.add("acquire")
+            @Suppress("UNCHECKED_CAST")
+            (it.arguments[2] as ActionListener<LockModel?>).onResponse(null)
+        }.whenever(lockService).acquireLock(any(), any(), any())
+
+        val uncaught = runJobAndWait()
+
+        assertEquals(emptyList<Throwable>(), uncaught)
+        assertEquals(listOf("acquire"), calls)
+        assertEquals(emptyList<LockModel>(), releasedLocks)
+    }
+
     fun `test a run that returns early releases the lock once`() {
         metadataService.stub { onBlocking { init(any()) } doReturn MetadataResult.NoMetadata }
 
