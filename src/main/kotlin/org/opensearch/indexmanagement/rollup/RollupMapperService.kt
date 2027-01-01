@@ -41,12 +41,14 @@ import org.opensearch.indexmanagement.rollup.util.isRollupIndex
 import org.opensearch.indexmanagement.rollup.util.isTargetIndexAlias
 import org.opensearch.indexmanagement.util.IndexUtils.Companion._META
 import org.opensearch.indexmanagement.util.IndexUtils.Companion.getFieldFromMappings
+import org.opensearch.indexmanagement.util.OpenForTesting
 import org.opensearch.transport.RemoteTransportException
 import org.opensearch.transport.client.Client
 
 // TODO: Validation of fields across source and target indices overwriting existing rollup data
 //  and type validation using mappings from source index
 // TODO: Wrap client calls in retry for transient failures
+@OpenForTesting
 @Suppress("TooManyFunctions")
 class RollupMapperService(
     val client: Client,

@@ -39,6 +39,7 @@ import org.opensearch.indexmanagement.rollup.model.RollupStats
 import org.opensearch.indexmanagement.rollup.util.DATE_FIELD_STRICT_DATE_OPTIONAL_TIME_FORMAT
 import org.opensearch.indexmanagement.rollup.util.isRollupIndex
 import org.opensearch.indexmanagement.util.NO_ID
+import org.opensearch.indexmanagement.util.OpenForTesting
 import org.opensearch.search.aggregations.bucket.composite.InternalComposite
 import org.opensearch.search.aggregations.bucket.histogram.DateHistogramAggregationBuilder
 import org.opensearch.search.builder.SearchSourceBuilder
@@ -50,6 +51,7 @@ import java.time.Instant
 
 // TODO: Wrap client calls in retry for transient failures
 // Service that handles CRUD operations for rollup metadata
+@OpenForTesting
 @Suppress("TooManyFunctions")
 class RollupMetadataService(
     val client: Client,
