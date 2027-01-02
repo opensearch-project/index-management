@@ -20,22 +20,23 @@ class BackoffRetryTests : OpenSearchTestCase() {
 
     fun `test a rejection is rethrown once the backoff ends`() {
         val backoffs = mutableListOf<TimeValue>()
+        val callNanos = mutableListOf<Long>()
         var lastRejection: OpenSearchRejectedExecutionException? = null
-        val start = System.nanoTime()
         val thrown =
             expectThrows(OpenSearchRejectedExecutionException::class.java) {
                 runBlocking {
                     policy.retry(logger) { currentBackoff ->
                         backoffs.add(currentBackoff)
+                        callNanos.add(System.nanoTime())
                         check(backoffs.size < CALL_CAP) { "retry made ${backoffs.size} calls with a backoff of 2 retries" }
                         throw OpenSearchRejectedExecutionException("rejected call ${backoffs.size}").also { lastRejection = it }
                     }
                 }
             }
-        val waitedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
         assertEquals(listOf(TimeValue.ZERO, backoff, backoff), backoffs)
         assertSame(lastRejection, thrown)
-        assertTrue("retry waited $waitedMillis ms, expected at least ${2 * backoff.millis} ms", waitedMillis >= 2 * backoff.millis)
+        val waitsMillis = callNanos.zipWithNext { before, after -> TimeUnit.NANOSECONDS.toMillis(after - before) }
+        assertTrue("retry waits $waitsMillis ms, expected at least ${backoff.millis} ms each", waitsMillis.all { it >= backoff.millis })
     }
 
     fun `test a rejection is retried until a call succeeds`() {
@@ -50,20 +51,30 @@ class BackoffRetryTests : OpenSearchTestCase() {
     }
 
     fun `test a retryable status is rethrown once the backoff ends`() {
-        var calls = 0
         val unavailable = OpenSearchStatusException("unavailable", RestStatus.SERVICE_UNAVAILABLE)
+        assertEquals(3, callsUntilThrown(unavailable, emptyList()))
+    }
+
+    fun `test another status is retried only when retryOn holds it`() {
+        val conflict = OpenSearchStatusException("conflict", RestStatus.CONFLICT)
+        assertEquals(1, callsUntilThrown(conflict, emptyList()))
+        assertEquals(3, callsUntilThrown(conflict, listOf(RestStatus.CONFLICT)))
+    }
+
+    private fun callsUntilThrown(failure: OpenSearchStatusException, retryOn: List<RestStatus>): Int {
+        var calls = 0
         val thrown =
             expectThrows(OpenSearchStatusException::class.java) {
                 runBlocking {
-                    policy.retry(logger) {
+                    policy.retry(logger, retryOn) {
                         calls++
                         check(calls < CALL_CAP) { "retry made $calls calls with a backoff of 2 retries" }
-                        throw unavailable
+                        throw failure
                     }
                 }
             }
-        assertSame(unavailable, thrown)
-        assertEquals(3, calls)
+        assertSame(failure, thrown)
+        return calls
     }
 
     companion object {
