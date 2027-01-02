@@ -17,6 +17,7 @@ import org.opensearch.core.xcontent.XContentParserUtils.ensureExpectedToken
 import org.opensearch.index.query.BoolQueryBuilder
 import org.opensearch.index.query.QueryBuilders
 import org.opensearch.indexmanagement.indexstatemanagement.util.MANAGED_INDEX_POLICY_ID_FIELD
+import org.opensearch.indexmanagement.indexstatemanagement.util.isFailed
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.ManagedIndexMetaData
 import java.io.IOException
 
@@ -69,10 +70,7 @@ data class ExplainFilter(
             isValid = false
         }
 
-        val retryInfoMetaData = metaData.policyRetryInfo
-        val actionFailedNotValid = actionMetaData == null || actionMetaData.failed != failed
-        val retryFailedNotValid = retryInfoMetaData == null || retryInfoMetaData.failed != failed
-        if (failed != null && actionFailedNotValid && retryFailedNotValid) {
+        if (failed != null && metaData.isFailed != failed) {
             isValid = false
         }
 
