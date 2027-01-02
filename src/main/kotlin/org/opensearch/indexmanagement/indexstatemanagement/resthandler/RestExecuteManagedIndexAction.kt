@@ -29,7 +29,7 @@ class RestExecuteManagedIndexAction : BaseRestHandler() {
             throw IllegalArgumentException("Missing index")
         }
 
-        val executeRequest = ExecuteManagedIndexRequest(index)
+        val executeRequest = ExecuteManagedIndexRequest(index, request.paramAsBoolean(SKIP_TRANSITION_CONDITIONS, false))
 
         return RestChannelConsumer { channel ->
             client.execute(ExecuteManagedIndexAction.INSTANCE, executeRequest, RestToXContentListener(channel))
@@ -38,5 +38,6 @@ class RestExecuteManagedIndexAction : BaseRestHandler() {
 
     companion object {
         const val EXECUTE_BASE_URI = "$ISM_BASE_URI/execute"
+        const val SKIP_TRANSITION_CONDITIONS = "skip_transition_conditions"
     }
 }

@@ -303,13 +303,13 @@ object ManagedIndexRunner :
      *
      * @return false when another run holds the job lock and nothing was executed
      */
-    suspend fun runWithLock(job: ManagedIndexConfig, lockService: LockService): Boolean {
+    suspend fun runWithLock(job: ManagedIndexConfig, lockService: LockService, skipTransitionConditions: Boolean = false): Boolean {
         val context = JobExecutionContext(Instant.now(), JobDocVersion(job.primaryTerm, job.seqNo, 0L), lockService, INDEX_MANAGEMENT_INDEX, job.id)
-        return runWithLock(job, context)
+        return runWithLock(job, context, skipTransitionConditions)
     }
 
     /** @return false when another run holds the job lock and nothing was executed */
-    private suspend fun runWithLock(job: ManagedIndexConfig, context: JobExecutionContext): Boolean {
+    private suspend fun runWithLock(job: ManagedIndexConfig, context: JobExecutionContext, skipTransitionConditions: Boolean = false): Boolean {
         // Attempt to acquire lock
         val lock: LockModel? = context.lockService.suspendUntil { acquireLock(job, context, it) }
         if (lock == null) {
@@ -318,7 +318,7 @@ object ManagedIndexRunner :
         }
 
         try {
-            runManagedIndexConfig(job, context)
+            runManagedIndexConfig(job, context, skipTransitionConditions)
         } finally {
             // Release lock, also when the run threw or was cancelled: the lock lasts an hour, so keeping it would block every run of the job.
             // The helper logs a failure to release instead of throwing, which would hide why the run failed.
@@ -329,7 +329,11 @@ object ManagedIndexRunner :
 
     @OptIn(DelicateCoroutinesApi::class)
     @Suppress("ReturnCount", "CyclomaticComplexMethod", "LongMethod", "ComplexCondition", "NestedBlockDepth")
-    private suspend fun runManagedIndexConfig(scheduledManagedIndexConfig: ManagedIndexConfig, jobContext: JobExecutionContext) {
+    private suspend fun runManagedIndexConfig(
+        scheduledManagedIndexConfig: ManagedIndexConfig,
+        jobContext: JobExecutionContext,
+        skipTransitionConditions: Boolean = false,
+    ) {
         // The job handed over by the scheduler; replaced by the job document if the two disagree on the policy version
         // and the document agrees with the metadata, see reconcilePolicyVersion
         var managedIndexConfig = scheduledManagedIndexConfig
@@ -389,7 +393,7 @@ object ManagedIndexRunner :
 
         val policy = managedIndexConfig.policy
         val state = policy.getStateToExecute(managedIndexMetaData)
-        val action: Action? = state?.getActionToExecute(managedIndexMetaData, indexMetadataProvider, xContentRegistry)
+        val action: Action? = state?.getActionToExecute(managedIndexMetaData, indexMetadataProvider, xContentRegistry, skipTransitionConditions)
         val stepContext =
             StepContext(
                 managedIndexMetaData, clusterService, client, threadPool.threadContext, policy.user, scriptService, settings, jobContext.lockService,

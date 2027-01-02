@@ -15,6 +15,8 @@ import org.opensearch.indexmanagement.spi.indexstatemanagement.model.StepContext
 class TransitionsAction(
     val transitions: List<Transition>,
     val indexMetadataProvider: IndexMetadataProvider,
+    // set for one run only by the execute API: take the first transition without looking at its conditions
+    val skipConditions: Boolean = false,
 ) : Action(name, -1) {
     private val attemptTransitionStep = AttemptTransitionStep(this)
     private val steps = listOf(attemptTransitionStep)

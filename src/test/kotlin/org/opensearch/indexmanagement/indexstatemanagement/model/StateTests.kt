@@ -119,6 +119,16 @@ class StateTests : OpenSearchTestCase() {
         }
     }
 
+    fun `test the transitions action skips the conditions only when asked to`() {
+        val state = randomState(actions = emptyList(), transitions = listOf(randomTransition()))
+
+        val default = state.getActionToExecute(managedIndexMetaData(), indexMetadataProvider(), xContentRegistry) as TransitionsAction
+        val skipping = state.getActionToExecute(managedIndexMetaData(), indexMetadataProvider(), xContentRegistry, skipTransitionConditions = true) as TransitionsAction
+
+        assertFalse(default.skipConditions)
+        assertTrue(skipping.skipConditions)
+    }
+
     fun `test the transitions action is not copied`() {
         val state = randomState(actions = emptyList(), transitions = listOf(randomTransition()))
 

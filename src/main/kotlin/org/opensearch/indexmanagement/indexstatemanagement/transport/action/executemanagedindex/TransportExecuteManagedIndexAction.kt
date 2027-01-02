@@ -63,7 +63,7 @@ constructor(
             ManagedIndexRequest().indices(request.index),
             object : ActionListener<AcknowledgedResponse> {
                 override fun onResponse(response: AcknowledgedResponse) {
-                    execute(request.index, listener)
+                    runRequest(request, listener)
                 }
 
                 override fun onFailure(e: Exception) {
@@ -81,7 +81,8 @@ constructor(
      * Runs the job on the node that got the request. The run reads the job document from the primary and takes the job lock, which any node
      * can do, and the job lock keeps it and a scheduled run, which can be on any copy of the config index shard, from overlapping.
      */
-    private fun execute(indexName: String, listener: ActionListener<ISMStatusResponse>) {
+    private fun runRequest(request: ExecuteManagedIndexRequest, listener: ActionListener<ISMStatusResponse>) {
+        val indexName = request.index
         val state = clusterService.state()
         val indexMetadata = state.metadata().index(indexName)
         if (indexMetadata == null) {
@@ -97,11 +98,16 @@ constructor(
             // no config index means no index is managed
             !state.metadata().hasIndex(INDEX_MANAGEMENT_INDEX) -> listener.onResponse(notManaged(indexName, indexUuid))
 
-            else -> runJob(indexName, indexUuid, listener)
+            else -> runJob(indexName, indexUuid, request.skipTransitionConditions, listener)
         }
     }
 
-    private fun runJob(indexName: String, indexUuid: String, listener: ActionListener<ISMStatusResponse>) {
+    private fun runJob(
+        indexName: String,
+        indexUuid: String,
+        skipTransitionConditions: Boolean,
+        listener: ActionListener<ISMStatusResponse>,
+    ) {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 // The coroutine runs on a worker thread without the caller's identity, like a scheduled run, so the job document and the
@@ -110,7 +116,7 @@ constructor(
                 val result = when {
                     !success -> throw OpenSearchStatusException("Failed to get the job document of [$indexName]", RestStatus.INTERNAL_SERVER_ERROR)
                     config == null -> null
-                    else -> executeNow(config)
+                    else -> executeNow(config, skipTransitionConditions)
                 }
                 listener.onResponse(toResponse(indexName, indexUuid, result))
             } catch (e: Exception) {
@@ -120,13 +126,13 @@ constructor(
         }
     }
 
-    private suspend fun executeNow(config: ManagedIndexConfig): ExecuteNowResult = when {
+    private suspend fun executeNow(config: ManagedIndexConfig, skipTransitionConditions: Boolean): ExecuteNowResult = when {
         ManagedIndexRunner.isExecutionPaused() -> ExecuteNowResult.UPGRADE_IN_PROGRESS
 
         // the scheduler does not run a disabled job either
         !config.enabled -> ExecuteNowResult.JOB_DISABLED
 
-        ManagedIndexRunner.runWithLock(config, lockService) -> ExecuteNowResult.EXECUTED
+        ManagedIndexRunner.runWithLock(config, lockService, skipTransitionConditions) -> ExecuteNowResult.EXECUTED
 
         else -> ExecuteNowResult.ALREADY_RUNNING
     }

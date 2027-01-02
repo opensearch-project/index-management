@@ -14,10 +14,12 @@ import java.io.IOException
 
 class ExecuteManagedIndexRequest(
     val index: String,
+    val skipTransitionConditions: Boolean = false,
 ) : ActionRequest() {
     @Throws(IOException::class)
     constructor(sin: StreamInput) : this(
         index = sin.readString(),
+        skipTransitionConditions = sin.readBoolean(),
     )
 
     override fun validate(): ActionRequestValidationException? {
@@ -35,5 +37,6 @@ class ExecuteManagedIndexRequest(
     @Throws(IOException::class)
     override fun writeTo(out: StreamOutput) {
         out.writeString(index)
+        out.writeBoolean(skipTransitionConditions)
     }
 }
