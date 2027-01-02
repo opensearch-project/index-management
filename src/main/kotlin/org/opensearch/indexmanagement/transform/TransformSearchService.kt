@@ -135,7 +135,7 @@ class TransformSearchService(
             val searchResponse =
                 backoffPolicy.retryTransformSearch(logger, transformContext.transformLockManager) {
                     val pageSizeDecay = 2f.pow(retryAttempt++)
-                    val searchRequestTimeoutInSeconds = getModifiedBucketsTimeoutInSeconds(transformContext)
+                    val searchRequestTimeoutInSeconds = renewShortLockAndGetTimeoutInSeconds(transformContext)
                     client.suspendUntil { listener: ActionListener<SearchResponse> ->
                         // If the previous request of the current transform job execution was successful, take the page size of previous request.
                         // If not, calculate the page size.
@@ -166,8 +166,8 @@ class TransformSearchService(
         }
     }
 
-    // A search with no timeout can outlive the lock. Without its lock the runner writes nothing, so a throw leaves the job enabled.
-    private suspend fun getModifiedBucketsTimeoutInSeconds(transformContext: TransformContext): Long {
+    // A search with no timeout can outlive the lock. A lost lock throws because the runner disables a job only while it holds the lock.
+    private suspend fun renewShortLockAndGetTimeoutInSeconds(transformContext: TransformContext): Long {
         transformContext.getMaxRequestTimeoutInSeconds()?.let { return it }
         val lockManager = transformContext.transformLockManager
         if (lockManager.lock == null || lockManager.renewLockForScheduledJob() == null) {
@@ -352,7 +352,7 @@ class TransformSearchService(
             afterKey: Map<String, Any>? = null,
             pageSize: Int,
             currentShard: ShardNewDocuments,
-            timeoutInSeconds: Long?,
+            timeoutInSeconds: Long,
         ): SearchRequest {
             val rangeQuery = getSeqNoRangeQuery(currentShard.from, currentShard.to)
             val query = QueryBuilders.boolQuery().filter(rangeQuery).must(transform.dataSelectionQuery)
