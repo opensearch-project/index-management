@@ -388,6 +388,8 @@ class TransformSearchService(
                     document[bucket.key] = bucket.value
                 }
                 aggregatedBucket.aggregations.forEach { aggregation ->
+                    // A scripted metric has no value for a bucket when its script returns null. Like a group key without a value, it is
+                    // written as null, so that all documents have the same fields.
                     document[aggregation.name] = getAggregationValue(aggregation, targetIndexDateFieldMappings)
                 }
 
@@ -411,7 +413,7 @@ class TransformSearchService(
             return BucketSearchResult(modifiedBuckets, aggs.afterKey(), searchResponse.took.millis)
         }
 
-        private fun getAggregationValue(aggregation: Aggregation, targetIndexDateFieldMappings: Map<String, Any>): Any = when (aggregation) {
+        private fun getAggregationValue(aggregation: Aggregation, targetIndexDateFieldMappings: Map<String, Any>): Any? = when (aggregation) {
             is InternalSum, is InternalMin, is InternalMax, is InternalAvg, is InternalValueCount -> {
                 val agg = aggregation as NumericMetricsAggregation.SingleValue
                 /*
