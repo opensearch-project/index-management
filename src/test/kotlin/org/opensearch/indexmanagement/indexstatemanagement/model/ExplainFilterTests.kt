@@ -13,7 +13,7 @@ import org.opensearch.test.OpenSearchTestCase
 
 class ExplainFilterTests : OpenSearchTestCase() {
     fun `test failed filter lists an index only when its failed state matches`() {
-        data class Case(val actionFailed: Boolean?, val retryFailed: Boolean?, val filterFailed: Boolean?, val listed: Boolean)
+        data class Case(val actionFailed: Boolean?, val retryFailed: Boolean?, val filterFailed: Boolean?, val expectListed: Boolean)
 
         val cases =
             listOf(
@@ -56,7 +56,7 @@ class ExplainFilterTests : OpenSearchTestCase() {
                         case.retryFailed?.let { PolicyRetryInfoMetaData(it, 0) },
                         null,
                     )
-                ExplainFilter(failed = case.filterFailed).byMetaData(metaData) != case.listed
+                ExplainFilter(failed = case.filterFailed).byMetaData(metaData) != case.expectListed
             }
 
         assertEquals(emptyList<Case>(), wrong)
