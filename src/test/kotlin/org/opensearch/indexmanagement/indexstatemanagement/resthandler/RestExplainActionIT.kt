@@ -759,27 +759,21 @@ class RestExplainActionIT : IndexStateManagementRestTestCase() {
             assertEquals(false, metaData.policyRetryInfo?.failed)
         }
 
-        fun explain(filter: ExplainFilter): Map<String, Any> {
+        fun assertListed(filter: ExplainFilter, vararg indexes: String) {
             val response =
                 client().makeRequest(
                     RestRequest.Method.POST.toString(),
                     RestExplainAction.EXPLAIN_BASE_URI, emptyMap(), filter.toHttpEntity(),
                 )
             assertEquals("Unexpected RestStatus", RestStatus.OK, response.restStatus())
-            return response.asMap()
+            val explainMap = response.asMap()
+            assertEquals(explainMap.toString(), indexes.toSet() + TOTAL_MANAGED_INDICES, explainMap.keys)
+            assertEquals(explainMap.toString(), indexes.size, explainMap[TOTAL_MANAGED_INDICES])
         }
 
-        val notFailed = explain(ExplainFilter(failed = false))
-        assertEquals(setOf(runningIndex, TOTAL_MANAGED_INDICES), notFailed.keys)
-        assertEquals(1, notFailed[TOTAL_MANAGED_INDICES])
-
-        val failed = explain(ExplainFilter(failed = true))
-        assertEquals(setOf(failedIndex, TOTAL_MANAGED_INDICES), failed.keys)
-        assertEquals(1, failed[TOTAL_MANAGED_INDICES])
-
-        val noFailedFilter = explain(ExplainFilter())
-        assertEquals(setOf(failedIndex, runningIndex, TOTAL_MANAGED_INDICES), noFailedFilter.keys)
-        assertEquals(2, noFailedFilter[TOTAL_MANAGED_INDICES])
+        assertListed(ExplainFilter(failed = false), runningIndex)
+        assertListed(ExplainFilter(failed = true), failedIndex)
+        assertListed(ExplainFilter(), failedIndex, runningIndex)
     }
 
     fun `test invalid sort order returns error`() {
