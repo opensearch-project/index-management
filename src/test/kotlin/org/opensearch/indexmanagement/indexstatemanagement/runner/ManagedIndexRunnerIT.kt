@@ -16,6 +16,8 @@ import org.opensearch.indexmanagement.indexstatemanagement.IndexStateManagementR
 import org.opensearch.indexmanagement.indexstatemanagement.action.OpenAction
 import org.opensearch.indexmanagement.indexstatemanagement.action.ReadOnlyAction
 import org.opensearch.indexmanagement.indexstatemanagement.model.ChangePolicy
+import org.opensearch.indexmanagement.indexstatemanagement.model.Conditions
+import org.opensearch.indexmanagement.indexstatemanagement.model.ManagedIndexConfig
 import org.opensearch.indexmanagement.indexstatemanagement.model.Policy
 import org.opensearch.indexmanagement.indexstatemanagement.model.State
 import org.opensearch.indexmanagement.indexstatemanagement.randomDeleteActionConfig
@@ -35,6 +37,7 @@ import org.opensearch.indexmanagement.makeRequest
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.ManagedIndexMetaData
 import org.opensearch.indexmanagement.spi.indexstatemanagement.model.PolicyRetryInfoMetaData
 import org.opensearch.indexmanagement.waitFor
+import org.opensearch.jobscheduler.spi.LockModel
 import org.opensearch.jobscheduler.spi.schedule.IntervalSchedule
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -316,7 +319,63 @@ class ManagedIndexRunnerIT : IndexStateManagementRestTestCase() {
             val currJitter = getManagedIndexConfigByDocId(newManagedIndexConfig.id)?.jitter
             assertEquals("Failed to update ManagedIndexConfig jitter", newJitter, currJitter)
         }
+
+        // init policy on the existing managed index, then fast forward to the next execution where at the end its jitter should change
+        updateManagedIndexConfigStartTime(managedIndexConfig)
+        waitFor { assertEquals(createdPolicy.id, getExplainManagedIndexMetaData(indexName).policyID) }
+        updateManagedIndexConfigStartTime(managedIndexConfig)
+        waitFor { assertEquals("Existing managed index did not get updated jitter", newJitter, getManagedIndexConfigByDocId(managedIndexConfig.id)?.jitter) }
     }
+
+    fun `test job document without jitter gets the jitter setting`() {
+        val indexName = "no_jitter_index"
+        // a small jitter keeps the job's next runs within the test's wait
+        val jitter = 0.01
+        updateIndexStateManagementJitterSetting(jitter)
+        // a transition that is never met keeps the policy from completing, which would also write the job document
+        val waitingState = randomState(name = "waiting", transitions = listOf(randomTransition(stateName = "never", conditions = Conditions(docCount = Long.MAX_VALUE))))
+        val policyID = "no_jitter_policy"
+        val createdPolicy = createPolicy(randomPolicy(id = policyID, states = listOf(waitingState, randomState(name = "never"))), policyID)
+        createIndex(indexName, createdPolicy.id)
+        val managedIndexConfig = getExistingManagedIndexConfig(indexName)
+
+        // job documents created before ISM set a jitter have none, which the job scheduler treats as no jitter
+        val response =
+            adminClient().makeRequest(
+                "POST", "$INDEX_MANAGEMENT_INDEX/_update/${managedIndexConfig.id}",
+                StringEntity("{\"doc\":{\"managed_index\":{\"jitter\":null}}}", ContentType.APPLICATION_JSON),
+            )
+        assertEquals("Request failed", RestStatus.OK, response.restStatus())
+        assertNull(getManagedIndexConfigByDocId(managedIndexConfig.id)?.jitter)
+
+        // init policy, then fast forward to the next execution where at the end the jitter setting should be applied
+        updateManagedIndexConfigStartTime(managedIndexConfig)
+        waitFor { assertEquals(createdPolicy.id, getExplainManagedIndexMetaData(indexName).policyID) }
+        updateManagedIndexConfigStartTime(managedIndexConfig)
+        val startTime = (getManagedIndexConfigByDocId(managedIndexConfig.id)?.jobSchedule as IntervalSchedule).startTime
+        waitFor { assertEquals("Managed index did not get the jitter setting", jitter, getManagedIndexConfigByDocId(managedIndexConfig.id)?.jitter) }
+        val updatedManagedIndexConfig = requireNotNull(getManagedIndexConfigByDocId(managedIndexConfig.id))
+        assertEquals("Applying the jitter changed the job start time", startTime, (updatedManagedIndexConfig.jobSchedule as IntervalSchedule).startTime)
+
+        // a run on a job that already has the jitter setting does not write the job document again
+        val lockTimeBeforeRun = jobLockTime(updatedManagedIndexConfig)
+        updateManagedIndexConfigStartTime(updatedManagedIndexConfig)
+        val seqNoBeforeRun = getManagedIndexConfigByDocId(managedIndexConfig.id)?.seqNo
+        waitFor {
+            assertTrue("Job did not run again", jobLockTime(updatedManagedIndexConfig) > lockTimeBeforeRun)
+            assertTrue("Job run did not finish", jobLockReleased(updatedManagedIndexConfig))
+        }
+        assertEquals("Job document was written again", seqNoBeforeRun, getManagedIndexConfigByDocId(managedIndexConfig.id)?.seqNo)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun jobLock(job: ManagedIndexConfig): Map<String, Any> =
+        adminClient().makeRequest("GET", ".opendistro-job-scheduler-lock/_doc/${LockModel.generateLockId(INDEX_MANAGEMENT_INDEX, job.id)}")
+            .asMap()["_source"] as Map<String, Any>
+
+    private fun jobLockTime(job: ManagedIndexConfig): Long = (jobLock(job)[LockModel.LOCK_TIME] as Number).toLong()
+
+    private fun jobLockReleased(job: ManagedIndexConfig): Boolean = jobLock(job)[LockModel.RELEASED] == true
 
     @Suppress("UNCHECKED_CAST")
     fun `test allow running on red cluster setting can be toggled dynamically`() {
