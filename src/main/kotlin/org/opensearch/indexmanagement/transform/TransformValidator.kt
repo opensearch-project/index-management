@@ -16,6 +16,7 @@ import org.opensearch.action.support.IndicesOptions
 import org.opensearch.cluster.metadata.IndexNameExpressionResolver
 import org.opensearch.cluster.service.ClusterService
 import org.opensearch.common.settings.Settings
+import org.opensearch.index.IndexNotFoundException
 import org.opensearch.indexmanagement.opensearchapi.suspendUntil
 import org.opensearch.indexmanagement.transform.exceptions.TransformValidationException
 import org.opensearch.indexmanagement.transform.model.Transform
@@ -55,27 +56,29 @@ class TransformValidator(
     suspend fun validate(transform: Transform): TransformValidationResult {
         val errorMessage = "Failed to validate the transform job"
         try {
-            val issues = mutableListOf<String>()
             if (circuitBreakerEnabled && jvmService.stats().mem.heapUsedPercent > circuitBreakerJvmThreshold) {
-                issues.add("The cluster is breaching the jvm usage threshold [$circuitBreakerJvmThreshold], cannot execute the transform")
-                return TransformValidationResult(issues.isEmpty(), issues)
+                return TransformValidationResult(
+                    false,
+                    listOf("The cluster is breaching the jvm usage threshold [$circuitBreakerJvmThreshold], cannot execute the transform"),
+                )
             }
-            val concreteIndices =
-                indexNameExpressionResolver.concreteIndexNames(clusterService.state(), IndicesOptions.lenientExpand(), true, transform.sourceIndex)
-            if (concreteIndices.isEmpty()) return TransformValidationResult(false, listOf("No specified source index exist in the cluster"))
-
-            val request =
-                ClusterHealthRequest()
-                    .indices(*concreteIndices)
-                    .waitForYellowStatus()
-            val response: ClusterHealthResponse = client.suspendUntil { execute(ClusterHealthAction.INSTANCE, request, it) }
-            if (response.isTimedOut) {
-                issues.add("Cannot determine that the requested source indices are healthy")
-                return TransformValidationResult(issues.isEmpty(), issues)
+            val concreteIndices = resolveSourceIndices(transform)
+            return try {
+                validateSourceIndices(transform, concreteIndices)
+            } catch (e: Exception) {
+                val missingIndex = ExceptionsHelper.unwrapCause(e) as? IndexNotFoundException
+                val missingIndexName = missingIndex?.index?.name
+                if (
+                    missingIndexName != null && missingIndexName in concreteIndices &&
+                    isIndirectContinuousSourceIndex(transform, missingIndexName)
+                ) {
+                    // An index behind a data stream, alias, or pattern can disappear during validation.
+                    // Retry once against the current source, validating all surviving and new indices.
+                    validateSourceIndices(transform, resolveSourceIndices(transform))
+                } else {
+                    throw e
+                }
             }
-            concreteIndices.forEach { index -> issues.addAll(validateIndex(index, transform)) }
-
-            return TransformValidationResult(issues.isEmpty(), issues)
         } catch (e: RemoteTransportException) {
             val unwrappedException = ExceptionsHelper.unwrapCause(e) as Exception
             throw TransformValidationException(errorMessage, unwrappedException)
@@ -84,6 +87,28 @@ class TransformValidator(
         } catch (e: Exception) {
             throw TransformValidationException(errorMessage, e)
         }
+    }
+
+    // A missing explicitly named concrete source is not a transient backing-index failure.
+    private fun isIndirectContinuousSourceIndex(transform: Transform, index: String): Boolean =
+        transform.continuous && index != transform.sourceIndex
+
+    private fun resolveSourceIndices(transform: Transform): Array<String> =
+        indexNameExpressionResolver.concreteIndexNames(clusterService.state(), IndicesOptions.lenientExpand(), true, transform.sourceIndex)
+
+    private suspend fun validateSourceIndices(transform: Transform, concreteIndices: Array<String>): TransformValidationResult {
+        if (concreteIndices.isEmpty()) return TransformValidationResult(false, listOf("No specified source index exist in the cluster"))
+
+        val request =
+            ClusterHealthRequest()
+                .indices(*concreteIndices)
+                .waitForYellowStatus()
+        val response: ClusterHealthResponse = client.suspendUntil { execute(ClusterHealthAction.INSTANCE, request, it) }
+        if (response.isTimedOut) {
+            return TransformValidationResult(false, listOf("Cannot determine that the requested source indices are healthy"))
+        }
+        val issues = concreteIndices.flatMap { index -> validateIndex(index, transform) }
+        return TransformValidationResult(issues.isEmpty(), issues)
     }
 
     /**
@@ -95,6 +120,11 @@ class TransformValidator(
         val request = GetMappingsRequest().indices(index)
         val result: GetMappingsResponse =
             client.admin().indices().suspendUntil { getMappings(request, it) } ?: error("GetMappingResponse for [$index] was null")
+        // Some mapping responses omit a disappeared index rather than throwing.
+        // Only treat omission as transient when the index is no longer part of the source.
+        if (isIndirectContinuousSourceIndex(transform, index) && !result.mappings.containsKey(index) && index !in resolveSourceIndices(transform)) {
+            throw IndexNotFoundException(index)
+        }
         return validateMappingsResponse(index, result, transform)
     }
 
