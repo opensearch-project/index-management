@@ -53,6 +53,7 @@ import org.opensearch.search.aggregations.bucket.composite.CompositeAggregation
 import org.opensearch.search.aggregations.bucket.composite.CompositeAggregationBuilder
 import org.opensearch.search.aggregations.bucket.composite.CompositeValuesSourceBuilder
 import org.opensearch.search.aggregations.metrics.InternalAvg
+import org.opensearch.search.aggregations.metrics.InternalCardinality
 import org.opensearch.search.aggregations.metrics.InternalMax
 import org.opensearch.search.aggregations.metrics.InternalMin
 import org.opensearch.search.aggregations.metrics.InternalSum
@@ -411,22 +412,30 @@ class TransformSearchService(
             return BucketSearchResult(modifiedBuckets, aggs.afterKey(), searchResponse.took.millis)
         }
 
-        private fun getAggregationValue(aggregation: Aggregation, targetIndexDateFieldMappings: Map<String, Any>): Any = when (aggregation) {
-            is InternalSum, is InternalMin, is InternalMax, is InternalAvg, is InternalValueCount -> {
+        internal fun getAggregationValue(aggregation: Aggregation, targetIndexDateFieldMappings: Map<String, Any>): Any? = when (aggregation) {
+            is InternalSum, is InternalMin, is InternalMax, is InternalAvg, is InternalValueCount, is InternalCardinality -> {
+                val isPpl = aggregation.metadata?.containsKey("ppl") == true
                 val agg = aggregation as NumericMetricsAggregation.SingleValue
                 /*
                  * When date filed is used in transform aggregation (min, max avg), the value of the field is in exponential format
                  * which is not allowed since the target index mapping for date field is strict_date_optional_time||epoch_millis
                  * That's why the exponential value is transformed to long: agg.value().toLong()
                  */
-                if (aggregation is InternalValueCount || aggregation is InternalSum || !targetIndexDateFieldMappings.containsKey(agg.name)) {
-                    agg.value()
+                val isCount = aggregation is InternalValueCount || aggregation is InternalCardinality || aggregation is InternalSum
+                // a group with no value for the field gives avg NaN, max -Infinity, min Infinity: a ppl metric writes null, as PPL does.
+                // Other transforms keep writing what they always did.
+                val value = agg.value().takeIf { !isPpl || it.isFinite() }
+                if (isCount || !targetIndexDateFieldMappings.containsKey(agg.name)) {
+                    value
                 } else {
-                    agg.value().toLong()
+                    value?.toLong()
                 }
             }
 
-            is Percentiles -> {
+            is Percentiles -> if (aggregation.metadata?.containsKey("ppl") == true && aggregation.iterator().asSequence().count() == 1) {
+                // a ppl metric asks for one percent: store that number, like every other ppl metric (null for an empty group)
+                aggregation.iterator().next().value.takeIf { it.isFinite() }
+            } else {
                 val percentiles = mutableMapOf<String, Double>()
                 aggregation.forEach { percentile ->
                     percentiles[percentile.percent.toString()] = percentile.value

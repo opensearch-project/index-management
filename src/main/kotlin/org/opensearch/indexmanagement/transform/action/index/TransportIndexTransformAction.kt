@@ -36,6 +36,7 @@ import org.opensearch.indexmanagement.opensearchapi.parseFromGetResponse
 import org.opensearch.indexmanagement.settings.IndexManagementSettings
 import org.opensearch.indexmanagement.transform.TransformValidator
 import org.opensearch.indexmanagement.transform.model.Transform
+import org.opensearch.indexmanagement.transform.ppl.PplMetric
 import org.opensearch.indexmanagement.util.IndexUtils
 import org.opensearch.indexmanagement.util.PluggableDataFormatUtils
 import org.opensearch.indexmanagement.util.SecurityUtils.Companion.buildUser
@@ -146,7 +147,7 @@ constructor(
             if (transform.targetIndex != newTransform.targetIndex) modified.add(Transform.TARGET_INDEX_FIELD)
             if (transform.dataSelectionQuery != newTransform.dataSelectionQuery) modified.add(Transform.DATA_SELECTION_QUERY_FIELD)
             if (transform.groups != newTransform.groups) modified.add(Transform.GROUPS_FIELD)
-            if (transform.aggregations != newTransform.aggregations) modified.add(Transform.AGGREGATIONS_FIELD)
+            if (!PplMetric.sameAggregations(transform.aggregations, newTransform.aggregations)) modified.add(Transform.AGGREGATIONS_FIELD)
             if (transform.continuous != newTransform.continuous) modified.add(Transform.CONTINUOUS_FIELD)
             return modified.toList()
         }
