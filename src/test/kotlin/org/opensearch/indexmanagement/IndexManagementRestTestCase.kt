@@ -193,28 +193,34 @@ abstract class IndexManagementRestTestCase : ODFERestTestCase() {
         }
     }
 
-    protected fun updateRollupStartTime(update: Rollup, desiredStartTimeMillis: Long? = null) {
-        // Before updating start time of a job always make sure there are no unassigned shards that could cause the config
-        // index to move to a new node and negate this forced start
-        if (isMultiNode) {
-            waitFor {
-                try {
-                    client().makeRequest("GET", "_cluster/allocation/explain")
-                    fail("Expected 400 Bad Request when there are no unassigned shards to explain")
-                } catch (e: ResponseException) {
-                    assertEquals(RestStatus.BAD_REQUEST, e.response.restStatus())
-                }
+    // A forced start that lands while a copy of the config index starts or moves can be missed until the job's next run:
+    // https://github.com/opensearch-project/job-scheduler/issues/173
+    private fun waitForConfigIndexCopiesToSettle() {
+        if (!isMultiNode) return
+        val startNanos = System.nanoTime()
+        waitFor {
+            try {
+                client().makeRequest("GET", "_cluster/allocation/explain")
+                fail("Expected 400 Bad Request when there are no unassigned shards to explain")
+            } catch (e: ResponseException) {
+                assertEquals(RestStatus.BAD_REQUEST, e.response.restStatus())
             }
         }
+        // The timeout stays under the client's 60 s response timeout, so a copy that never settles fails with this health response
+        client().makeRequest(
+            "GET",
+            "_cluster/health/${IndexManagementPlugin.INDEX_MANAGEMENT_INDEX}?wait_for_status=green&wait_for_no_initializing_shards=true" +
+                "&wait_for_no_relocating_shards=true&wait_for_events=languid&timeout=50s",
+        )
+        logger.info("Config index copies settled after ${(System.nanoTime() - startNanos) / 1_000_000} ms")
+    }
+
+    protected fun updateRollupStartTime(update: Rollup, desiredStartTimeMillis: Long? = null) {
+        waitForConfigIndexCopiesToSettle()
         val intervalSchedule = (update.jobSchedule as IntervalSchedule)
         val millis = Duration.of(intervalSchedule.interval.toLong(), intervalSchedule.unit).minusSeconds(2).toMillis()
         val startTimeMillis = desiredStartTimeMillis ?: (Instant.now().toEpochMilli() - millis)
         val waitForActiveShards = if (isMultiNode) "all" else "1"
-        // TODO flaky: Add this log to confirm this update is missed by job scheduler
-        // This miss is because shard remove, job scheduler deschedule on the original node and reschedule on another node
-        // However the shard comes back, and job scheduler deschedule on the another node and reschedule on the original node
-        // During this period, this update got missed
-        // Since from the log, this happens very fast (within 0.1~0.2s), the above cluster explain may not have the granularity to catch this.
         logger.info("Update rollup start time to $startTimeMillis")
         val response =
             adminClient().makeRequest(
@@ -230,22 +236,12 @@ abstract class IndexManagementRestTestCase : ODFERestTestCase() {
     }
 
     protected fun updateTransformStartTime(update: Transform, desiredStartTimeMillis: Long? = null) {
-        // Before updating start time of a job always make sure there are no unassigned shards that could cause the config
-        // index to move to a new node and negate this forced start
-        if (isMultiNode) {
-            waitFor {
-                try {
-                    client().makeRequest("GET", "_cluster/allocation/explain")
-                    fail("Expected 400 Bad Request when there are no unassigned shards to explain")
-                } catch (e: ResponseException) {
-                    assertEquals(RestStatus.BAD_REQUEST, e.response.restStatus())
-                }
-            }
-        }
+        waitForConfigIndexCopiesToSettle()
         val intervalSchedule = (update.jobSchedule as IntervalSchedule)
         val millis = Duration.of(intervalSchedule.interval.toLong(), intervalSchedule.unit).minusSeconds(2).toMillis()
         val startTimeMillis = desiredStartTimeMillis ?: (Instant.now().toEpochMilli() - millis)
         val waitForActiveShards = if (isMultiNode) "all" else "1"
+        logger.info("Update transform start time to $startTimeMillis")
         val response =
             adminClient().makeRequest(
                 "POST", "${IndexManagementPlugin.INDEX_MANAGEMENT_INDEX}/_update/${update.id}?wait_for_active_shards=$waitForActiveShards",
