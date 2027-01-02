@@ -753,16 +753,34 @@ class RestExplainActionIT : IndexStateManagementRestTestCase() {
             assertEquals(true, metaData.actionMetaData?.failed)
             assertEquals(false, metaData.policyRetryInfo?.failed)
         }
+        updateManagedIndexConfigStartTime(runningConfig)
+        waitFor {
+            val metaData = getExplainManagedIndexMetaData(runningIndex)
+            assertEquals(false, metaData.actionMetaData?.failed)
+            assertEquals(false, metaData.policyRetryInfo?.failed)
+        }
 
-        val response =
-            client().makeRequest(
-                RestRequest.Method.POST.toString(),
-                RestExplainAction.EXPLAIN_BASE_URI, emptyMap(), ExplainFilter(failed = false).toHttpEntity(),
-            )
-        assertEquals("Unexpected RestStatus", RestStatus.OK, response.restStatus())
-        val explain = response.asMap()
-        assertEquals(setOf(runningIndex, TOTAL_MANAGED_INDICES), explain.keys)
-        assertEquals(1, explain[TOTAL_MANAGED_INDICES])
+        fun explain(filter: ExplainFilter): Map<String, Any> {
+            val response =
+                client().makeRequest(
+                    RestRequest.Method.POST.toString(),
+                    RestExplainAction.EXPLAIN_BASE_URI, emptyMap(), filter.toHttpEntity(),
+                )
+            assertEquals("Unexpected RestStatus", RestStatus.OK, response.restStatus())
+            return response.asMap()
+        }
+
+        val notFailed = explain(ExplainFilter(failed = false))
+        assertEquals(setOf(runningIndex, TOTAL_MANAGED_INDICES), notFailed.keys)
+        assertEquals(1, notFailed[TOTAL_MANAGED_INDICES])
+
+        val failed = explain(ExplainFilter(failed = true))
+        assertEquals(setOf(failedIndex, TOTAL_MANAGED_INDICES), failed.keys)
+        assertEquals(1, failed[TOTAL_MANAGED_INDICES])
+
+        val noFailedFilter = explain(ExplainFilter())
+        assertEquals(setOf(failedIndex, runningIndex, TOTAL_MANAGED_INDICES), noFailedFilter.keys)
+        assertEquals(2, noFailedFilter[TOTAL_MANAGED_INDICES])
     }
 
     fun `test invalid sort order returns error`() {
