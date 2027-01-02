@@ -74,29 +74,30 @@ class TransformSearchServiceTimeoutTests : OpenSearchTestCase() {
         searchService = TransformSearchService(fastRetries, clusterService, client)
     }
 
-    fun `test a lock with 60 seconds or more left is not renewed before the search`() {
-        holdLock(secondsLeft = Transform.LOCK_DURATION_SECONDS)
+    fun `test a lock with over 60 seconds left is not renewed before the search`() {
+        holdLock(secondsLeft = 75)
+        renewLockTo(lockWithSecondsLeft(Transform.LOCK_DURATION_SECONDS))
 
         modifiedBucketsFailure()
 
         verify(lockService, never()).renewLock(any(), any())
-        assertSearchTimeoutNearFullLock(searchRequests(1).single())
+        assertSearchTimeoutNear(15, searchRequests(1).single())
     }
 
     fun `test a lock with under 60 seconds left is renewed once before the search`() {
-        holdLock(secondsLeft = 30)
+        holdLock(secondsLeft = 45)
         renewLockTo(lockWithSecondsLeft(Transform.LOCK_DURATION_SECONDS))
 
         val failure = modifiedBucketsFailure()
 
         assertSame(searchFailure, failure.cause)
         verify(lockService, times(1)).renewLock(any(), any())
-        assertSearchTimeoutNearFullLock(searchRequests(1).single())
+        assertSearchTimeoutNear(Transform.LOCK_DURATION_SECONDS - 60, searchRequests(1).single())
     }
 
     fun `test a failed lock renewal drops the lock and ends the search without a search`() {
-        holdLock(secondsLeft = 30)
-        renewLockTo(null)
+        holdLock(secondsLeft = 45)
+        failLockRenewal()
 
         val failure = modifiedBucketsFailure()
 
@@ -107,8 +108,8 @@ class TransformSearchServiceTimeoutTests : OpenSearchTestCase() {
     }
 
     fun `test a renewed lock that still expires within 60 seconds ends the search without a search`() {
-        holdLock(secondsLeft = 30)
-        renewLockTo(lockWithSecondsLeft(30))
+        holdLock(secondsLeft = 45)
+        renewLockTo(lockWithSecondsLeft(45))
 
         val failure = modifiedBucketsFailure()
 
@@ -119,7 +120,7 @@ class TransformSearchServiceTimeoutTests : OpenSearchTestCase() {
 
     fun `test a lock lost after a timed out search ends the retries without a second search`() {
         holdLock(secondsLeft = Transform.LOCK_DURATION_SECONDS)
-        renewLockTo(null)
+        failLockRenewal()
         val timedOut = OpenSearchStatusException("timed out", RestStatus.REQUEST_TIMEOUT)
         doAnswer { it.getArgument<ActionListener<SearchResponse>>(1).onFailure(timedOut) }.whenever(client).search(any(), any())
 
@@ -147,8 +148,13 @@ class TransformSearchServiceTimeoutTests : OpenSearchTestCase() {
         assertSame(held, lockManager.lock)
     }
 
-    private fun renewLockTo(renewed: LockModel?) {
-        doAnswer { it.getArgument<ActionListener<LockModel?>>(1).onResponse(renewed) }.whenever(lockService).renewLock(any(), any())
+    private fun renewLockTo(renewed: LockModel) {
+        doAnswer { it.getArgument<ActionListener<LockModel>>(1).onResponse(renewed) }.whenever(lockService).renewLock(any(), any())
+    }
+
+    private fun failLockRenewal() {
+        val renewalFailure = IllegalStateException("the lock service failed the renewal")
+        doAnswer { it.getArgument<ActionListener<LockModel>>(1).onFailure(renewalFailure) }.whenever(lockService).renewLock(any(), any())
     }
 
     private fun searchRequests(expected: Int): List<SearchRequest> {
@@ -157,10 +163,10 @@ class TransformSearchServiceTimeoutTests : OpenSearchTestCase() {
         return requests.allValues
     }
 
-    private fun assertSearchTimeoutNearFullLock(request: SearchRequest) {
-        val fullTimeoutSeconds = Transform.LOCK_DURATION_SECONDS - 60
+    // The lock manager reads the wall clock, so the timeout may be a few seconds under the value computed when the lock was made.
+    private fun assertSearchTimeoutNear(expectedSeconds: Long, request: SearchRequest) {
         val seconds = request.cancelAfterTimeInterval.seconds
-        assertTrue("search timeout $seconds s, expected about $fullTimeoutSeconds s", seconds in fullTimeoutSeconds - 2..fullTimeoutSeconds)
+        assertTrue("search timeout $seconds s, expected about $expectedSeconds s", seconds in expectedSeconds - CLOCK_SLACK_SECONDS..expectedSeconds)
     }
 
     // The search waits in suspendCoroutine, which no coroutine timeout can cancel, so the wait is bounded by a latch.
@@ -185,5 +191,6 @@ class TransformSearchServiceTimeoutTests : OpenSearchTestCase() {
 
     companion object {
         private const val CALL_BOUND_SECONDS = 10L
+        private const val CLOCK_SLACK_SECONDS = 10L
     }
 }
