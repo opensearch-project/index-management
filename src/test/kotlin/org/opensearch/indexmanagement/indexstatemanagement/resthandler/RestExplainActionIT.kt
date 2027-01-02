@@ -746,7 +746,6 @@ class RestExplainActionIT : IndexStateManagementRestTestCase() {
         updateManagedIndexConfigStartTime(runningConfig)
         waitFor { assertEquals(runningPolicy.id, getExplainManagedIndexMetaData(runningIndex).policyID) }
 
-        // the action fails while the policy retry info stays not failed
         updateManagedIndexConfigStartTime(failedConfig)
         waitFor {
             val metaData = getExplainManagedIndexMetaData(failedIndex)
