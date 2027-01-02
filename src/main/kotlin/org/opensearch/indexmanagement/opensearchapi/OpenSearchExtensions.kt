@@ -156,11 +156,11 @@ fun <T> parseFromGetResponse(
 
 /**
  * Retries the given [block] of code as specified by the receiver [BackoffPolicy],
- * if [block] throws an [OpenSearchException] that is retriable (502, 503, 504).
+ * if [block] throws an [OpenSearchException] that is retriable (502, 503, 504, or a status in [retryOn])
+ * or an [OpenSearchRejectedExecutionException].
  *
  * If all retries fail the final exception will be rethrown. Exceptions caught during intermediate retries are
- * logged as warnings to [logger]. Similar to [org.opensearch.action.bulk.Retry], except this retries on
- * 502, 503, 504 error codes as well as 429.
+ * logged as warnings to [logger]. Similar to [org.opensearch.action.bulk.Retry].
  *
  * @param logger - logger used to log intermediate failures
  * @param retryOn - any additional [RestStatus] values that should be retried
@@ -189,6 +189,8 @@ suspend fun <T> BackoffPolicy.retry(
                 backoff = iter.next()
                 logger.warn("Rejected execution. Retrying in $backoff.", rje)
                 delay((backoff.millis))
+            } else {
+                throw rje
             }
         }
     } while (true)
