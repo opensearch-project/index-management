@@ -193,10 +193,11 @@ abstract class IndexManagementRestTestCase : ODFERestTestCase() {
         }
     }
 
-    // Before updating start time of a job always make sure there are no unassigned shards that could cause the config
-    // index to move to a new node and negate this forced start
+    // A forced start that lands while a copy of the config index starts or moves can be missed until the job's next run:
+    // https://github.com/opensearch-project/job-scheduler/issues/173
     private fun waitForConfigIndexCopiesToSettle() {
         if (!isMultiNode) return
+        val startNanos = System.nanoTime()
         waitFor {
             try {
                 client().makeRequest("GET", "_cluster/allocation/explain")
@@ -205,13 +206,13 @@ abstract class IndexManagementRestTestCase : ODFERestTestCase() {
                 assertEquals(RestStatus.BAD_REQUEST, e.response.restStatus())
             }
         }
-        // Job scheduler drops an update that lands while the nodes disagree on the active copies of the config index:
-        // https://github.com/opensearch-project/job-scheduler/issues/173
+        // The timeout stays under the client's 60 s response timeout, so a copy that never settles fails with this health response
         client().makeRequest(
             "GET",
             "_cluster/health/${IndexManagementPlugin.INDEX_MANAGEMENT_INDEX}?wait_for_status=green&wait_for_no_initializing_shards=true" +
-                "&wait_for_no_relocating_shards=true&wait_for_events=languid&timeout=60s",
+                "&wait_for_no_relocating_shards=true&wait_for_events=languid&timeout=50s",
         )
+        logger.info("Config index copies settled after ${(System.nanoTime() - startNanos) / 1_000_000} ms")
     }
 
     protected fun updateRollupStartTime(update: Rollup, desiredStartTimeMillis: Long? = null) {
@@ -240,6 +241,7 @@ abstract class IndexManagementRestTestCase : ODFERestTestCase() {
         val millis = Duration.of(intervalSchedule.interval.toLong(), intervalSchedule.unit).minusSeconds(2).toMillis()
         val startTimeMillis = desiredStartTimeMillis ?: (Instant.now().toEpochMilli() - millis)
         val waitForActiveShards = if (isMultiNode) "all" else "1"
+        logger.info("Update transform start time to $startTimeMillis")
         val response =
             adminClient().makeRequest(
                 "POST", "${IndexManagementPlugin.INDEX_MANAGEMENT_INDEX}/_update/${update.id}?wait_for_active_shards=$waitForActiveShards",
