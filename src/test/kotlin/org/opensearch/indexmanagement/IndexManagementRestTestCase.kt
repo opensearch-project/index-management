@@ -193,28 +193,33 @@ abstract class IndexManagementRestTestCase : ODFERestTestCase() {
         }
     }
 
-    protected fun updateRollupStartTime(update: Rollup, desiredStartTimeMillis: Long? = null) {
-        // Before updating start time of a job always make sure there are no unassigned shards that could cause the config
-        // index to move to a new node and negate this forced start
-        if (isMultiNode) {
-            waitFor {
-                try {
-                    client().makeRequest("GET", "_cluster/allocation/explain")
-                    fail("Expected 400 Bad Request when there are no unassigned shards to explain")
-                } catch (e: ResponseException) {
-                    assertEquals(RestStatus.BAD_REQUEST, e.response.restStatus())
-                }
+    // Before updating start time of a job always make sure there are no unassigned shards that could cause the config
+    // index to move to a new node and negate this forced start
+    private fun waitForConfigIndexCopiesToSettle() {
+        if (!isMultiNode) return
+        waitFor {
+            try {
+                client().makeRequest("GET", "_cluster/allocation/explain")
+                fail("Expected 400 Bad Request when there are no unassigned shards to explain")
+            } catch (e: ResponseException) {
+                assertEquals(RestStatus.BAD_REQUEST, e.response.restStatus())
             }
         }
+        // Job scheduler drops an update that lands while the nodes disagree on the active copies of the config index:
+        // https://github.com/opensearch-project/job-scheduler/issues/173
+        client().makeRequest(
+            "GET",
+            "_cluster/health/${IndexManagementPlugin.INDEX_MANAGEMENT_INDEX}?wait_for_status=green&wait_for_no_initializing_shards=true" +
+                "&wait_for_no_relocating_shards=true&wait_for_events=languid&timeout=60s",
+        )
+    }
+
+    protected fun updateRollupStartTime(update: Rollup, desiredStartTimeMillis: Long? = null) {
+        waitForConfigIndexCopiesToSettle()
         val intervalSchedule = (update.jobSchedule as IntervalSchedule)
         val millis = Duration.of(intervalSchedule.interval.toLong(), intervalSchedule.unit).minusSeconds(2).toMillis()
         val startTimeMillis = desiredStartTimeMillis ?: (Instant.now().toEpochMilli() - millis)
         val waitForActiveShards = if (isMultiNode) "all" else "1"
-        // TODO flaky: Add this log to confirm this update is missed by job scheduler
-        // This miss is because shard remove, job scheduler deschedule on the original node and reschedule on another node
-        // However the shard comes back, and job scheduler deschedule on the another node and reschedule on the original node
-        // During this period, this update got missed
-        // Since from the log, this happens very fast (within 0.1~0.2s), the above cluster explain may not have the granularity to catch this.
         logger.info("Update rollup start time to $startTimeMillis")
         val response =
             adminClient().makeRequest(
@@ -230,18 +235,7 @@ abstract class IndexManagementRestTestCase : ODFERestTestCase() {
     }
 
     protected fun updateTransformStartTime(update: Transform, desiredStartTimeMillis: Long? = null) {
-        // Before updating start time of a job always make sure there are no unassigned shards that could cause the config
-        // index to move to a new node and negate this forced start
-        if (isMultiNode) {
-            waitFor {
-                try {
-                    client().makeRequest("GET", "_cluster/allocation/explain")
-                    fail("Expected 400 Bad Request when there are no unassigned shards to explain")
-                } catch (e: ResponseException) {
-                    assertEquals(RestStatus.BAD_REQUEST, e.response.restStatus())
-                }
-            }
-        }
+        waitForConfigIndexCopiesToSettle()
         val intervalSchedule = (update.jobSchedule as IntervalSchedule)
         val millis = Duration.of(intervalSchedule.interval.toLong(), intervalSchedule.unit).minusSeconds(2).toMillis()
         val startTimeMillis = desiredStartTimeMillis ?: (Instant.now().toEpochMilli() - millis)
